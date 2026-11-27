@@ -80,9 +80,9 @@ def handler(_event=None, _context=None):
     if problems:
         signature = "|".join(sorted(problems))
         if state is None or state.get("signature") != signature or now - state.get("at", 0) > REPEAT_SECONDS:
-            _notify("【要確認】たからものを描いておくろう: 問題を検知しました", problems + ["", "30分ごとの自己点検で見つかりました。直るまで、6時間おきに知らせます。"])
+            _notify("【要確認】お絵描きボックス: 問題を検知しました", problems + ["", "30分ごとの自己点検で見つかりました。直るまで、6時間おきに知らせます。"])
             s3.put_object(Bucket=BUCKET, Key=STATE_KEY, Body=json.dumps({"signature": signature, "at": now}).encode())
     elif state is not None:
-        _notify("【復旧】たからものを描いておくろう: 問題は解消しました", ["自己点検で、問題が見つからなくなりました。"])
+        _notify("【復旧】お絵描きボックス: 問題は解消しました", ["自己点検で、問題が見つからなくなりました。"])
         s3.delete_object(Bucket=BUCKET, Key=STATE_KEY)
     return {"problems": problems}

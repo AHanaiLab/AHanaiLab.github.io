@@ -3,7 +3,7 @@
 
 使い方:
   export TRIPO_API_KEY=tsk_...        # シークレットキー
-  python3 tools/tripo_try.py ~/絵.png                  # 既定の5パターン(かかった時間も表示)
+  python3 tools/tripo_try.py ~/絵.png                  # 既定の4パターン(重さと見た目の比較。時間と、GLBの大きさも表示)
   python3 tools/tripo_try.py ~/絵.png base autofix     # 指定したパターンだけ
   python3 tools/tripo_try.py ~/絵.png --crop           # 被写体を切り抜いて拡大してから送る (要 Pillow: pip3 install pillow)
 
@@ -20,13 +20,15 @@ import uuid
 BASE = os.environ.get("TRIPO_API_BASE", "https://openapi.tripo3d.ai/v3").rstrip("/")
 KEY = os.environ.get("TRIPO_API_KEY", "")
 
-COMMON = {"model": "v3.1-20260211", "texture": True, "pbr": False, "face_limit": 30000}   # 本番の基本設定(本番はこれに autofix を加えたもの)
+COMMON = {"model": "v3.1-20260211", "texture": True, "pbr": False, "face_limit": 10000}   # 本番の基本設定(本番はこれに autofix を加えたもの)
 FAST = {"texture_quality": "fast", "texture_version": "v3.5-20260815"}   # 質感を少し簡単にして、いちばん速くする(公式: 費用は standard と同じ)
 VARIANTS = {
     "prod": {"enable_image_autofix": True},                        # 現在の本番設定(基本設定 + autofix)
     "prod_fast": {"enable_image_autofix": True, **FAST},           # 本番 + 速い質感
     "prod_nouv": {"enable_image_autofix": True, "export_uv": False},   # 本番 + UV展開を省く(公式: 速く、軽くなる)
-    "prod_face10k": {"enable_image_autofix": True, "face_limit": 10000},   # 本番 + ポリゴン数を減らす
+    "prod_face30k": {"enable_image_autofix": True, "face_limit": 30000},   # 以前の本番設定(重い)。軽さの比較用
+    "prod_face5k": {"enable_image_autofix": True, "face_limit": 5000},     # もっと軽く
+    "prod_lowpoly": {"enable_image_autofix": True, "smart_low_poly": True, "face_limit": 8000},   # すっきりした低ポリ(複雑な絵だと失敗することがある)
     "prod_fast_nouv": {"enable_image_autofix": True, "export_uv": False, **FAST},   # 速さを狙う設定を全部入れる
     "noautofix": {},                                               # autofix なし(autofix にどれだけ時間がかかるかを見る)
     "base": {},
@@ -35,7 +37,7 @@ VARIANTS = {
     "geo_detailed": {"geometry_quality": "detailed"},
     "v30": {"model": "v3.0-20250812"},
 }
-DEFAULT_RUN = ["prod", "prod_fast", "prod_nouv", "prod_face10k", "prod_fast_nouv"]   # 引数なしで試すもの
+DEFAULT_RUN = ["prod_face30k", "prod", "prod_face5k", "prod_lowpoly"]   # 引数なしで試すもの(重さと見た目の比較)
 
 
 def call(method, url, body=None, headers=None):
@@ -103,7 +105,7 @@ def main():
     before = balance()
     print(f"残高(前): {before}")
     token = upload(open(src, "rb").read())
-    tasks, started = {}, {}
+    tasks, started, sizes = {}, {}, {}
     for n in names:   # 先に全部依頼して、まとめて待つ
         started[n] = time.time()
         tasks[n] = api("POST", "/generation/image-to-model", json.dumps({"input": token, **COMMON, **VARIANTS[n]}).encode(), {"Content-Type": "application/json"})["task_id"]
@@ -119,8 +121,11 @@ def main():
                 for ext, key in (("glb", "model_url"), ("png", "rendered_image_url")):
                     if out.get(key):
                         with urllib.request.urlopen(urllib.request.Request(out[key], headers={"User-Agent": "oekaki-box-try/1.0"}), timeout=120) as r:
-                            open(os.path.join(outdir, f"{n}.{ext}"), "wb").write(r.read())
-                print(f"完了: {n:<16} {time.time() - started[n]:5.0f} 秒  (消費 {d.get('credits_consumed')} クレジット)")
+                            blob = r.read()
+                        open(os.path.join(outdir, f"{n}.{ext}"), "wb").write(blob)
+                        if ext == "glb":
+                            sizes[n] = len(blob)
+                print(f"完了: {n:<16} {time.time() - started[n]:5.0f} 秒  (消費 {d.get('credits_consumed')} クレジット)  GLB {sizes.get(n, 0) / 1e6:.2f} MB")
                 del pending[n]
             elif d["status"] in ("failed", "cancelled"):
                 print(f"失敗: {n} {d.get('error_code')} {d.get('error_message')}")

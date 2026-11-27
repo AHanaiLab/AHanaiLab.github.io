@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>たからものを描いておくろう</title>
+<title>お絵描きボックス</title>
+<script src="config.js"></script>
 <script type="module" src="https://unpkg.com/@google/model-viewer@3.5.0/dist/model-viewer.min.js"></script>
 <style>
   :root { --bg:#fffaf0; --fg:#2b2b2b; --accent:#e8590c; --line:#d9d2c3; --card:#fff; }
@@ -40,8 +41,8 @@
 </head>
 <body>
 <main>
-  <h1>たからものを描いておくろう</h1>
-  <p class="note">ニックネームとコメントは、書かなくてもだいじょうぶです。</p>
+  <h1 id="siteTitle">お絵描きボックス</h1>
+  <p class="note" id="introNote">ニックネームとコメントは、書かなくてもだいじょうぶです。</p>
   <div id="banner" class="banner">じゅんびしています…</div>
 
   <section id="app" hidden>
@@ -58,7 +59,7 @@
 
     <div class="tools">
       <button id="preview3d" type="button">🧊 3Dにしてみる</button>
-      <span class="note">3Dにしたくないときは、「3Dにしてみる」を押さずに、「送信」ボタンを押してください（2Dの絵を額縁に入れて、メタバースの中にかざります）。<br>直したいときは、もう一度絵をかいて、「3Dにしてみる」を押してから、送信してください。</span>
+      <span class="note" id="note3d"></span>
     </div>
     <section id="model" hidden>
       <h2>3Dで見てみよう</h2>
@@ -86,6 +87,18 @@ const API_BASE = API_BASE_BUILD.startsWith('__')
   : API_BASE_BUILD;
 
 const $ = id => document.getElementById(id);
+// 画面の文言(タイトルや、展示の説明など)は、config.js で変えられる。無ければ、下の既定を使う
+const CONFIG = Object.assign({
+  title: 'お絵描きボックス',
+  intro: 'ニックネームとコメントは、書かなくてもだいじょうぶです。',
+  exhibitNote: '',   // 2Dだけ送ったときの展示の説明。例: 2Dの絵を額縁に入れて、ワールドの中にかざります
+  thanks: 'ありがとうございました。',
+}, window.OEKAKI_CONFIG || {});
+const exhibit = CONFIG.exhibitNote ? `（${CONFIG.exhibitNote}）` : '';
+document.title = CONFIG.title;
+$('siteTitle').textContent = CONFIG.title;
+$('introNote').textContent = CONFIG.intro;
+$('note3d').innerHTML = `3Dにしたくないときは、「3Dにしてみる」を押さずに、「送信」ボタンを押してください${exhibit}。<br>直したいときは、もう一度絵をかいて、「3Dにしてみる」を押してから、送信してください。`;
 const cv = $('cv'), ctx = cv.getContext('2d');
 const COLORS = ['#000000','#868e96','#e03131','#f08c00','#ffc078','#ffd43b','#2f9e44','#74c0fc','#1971c2','#7048e8','#e64980','#795548','#4e342e','#ffffff'];
 let color = COLORS[0], tool = 'pen';
@@ -215,7 +228,7 @@ async function watchModel(token, my) {
       if (j.state === 'done') {
         const v = $('viewer'); previewDone = true; refreshSend();
         mm.textContent = '3Dを読みこんでいます…';
-        v.addEventListener('load', () => { if (my === polling) mm.textContent = 'できました！ドラッグすると、ぐるぐる回せます。3Dもいっしょに送るときは「3Dもいっしょに送信」を、3Dがいまいちのときは「2Dの絵だけ送信」を押してください（2Dの絵を額縁に入れて、メタバースの中にかざります）。直したいときは、もう一度絵をかいて、「3Dにしてみる」を押してから、送信してください。'; }, { once: true });
+        v.addEventListener('load', () => { if (my === polling) mm.textContent = `できました！ドラッグすると、ぐるぐる回せます。3Dもいっしょに送るときは「3Dもいっしょに送信」を、3Dがいまいちのときは「2Dの絵だけ送信」を押してください${exhibit}。直したいときは、もう一度絵をかいて、「3Dにしてみる」を押してから、送信してください。`; }, { once: true });
         v.addEventListener('error', () => { mm.textContent = '3Dはできましたが、この画面では見られませんでした。「3Dもいっしょに送信」か「2Dの絵だけ送信」を押してください。'; }, { once: true });
         v.src = j.url; v.hidden = false;
         setTimeout(() => { if (my === polling && mm.textContent === '3Dを読みこんでいます…') mm.textContent = '見えるまでに時間がかかっています。見えなくても、「3Dもいっしょに送信」か「2Dの絵だけ送信」を押してください。'; }, 20000);
@@ -299,7 +312,7 @@ $('form').addEventListener('submit', async e => {
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `うまくいきませんでした (${r.status})`);
-    msg.textContent = '送信できました。メタバースの中にかざらせていただきます。ありがとうございました。';
+    msg.textContent = `送信できました。${CONFIG.thanks}`;
     polling++; previewToken = null; previewDone = false; previewStale = false; $('model').hidden = true; refreshSend();
     snapshot(); fillWhite(); drawn = false; $('message').value = ''; $('nickname').value = ''; $('title').value = ''; previewImage = null; clearDraft();
   } catch (err) {

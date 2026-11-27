@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# たからものを描いておくろう 一括デプロイ:
+# お絵描きボックス 一括デプロイ:
 #   sam build && sam deploy → フロントの API_BASE 差し込み → S3 同期 → CloudFront invalidation
 # 使い方:
 #   ./deploy.sh
@@ -87,6 +87,9 @@ BUILD_DIR="$(mktemp -d)"
 trap 'rm -rf "${BUILD_DIR}"' EXIT
 for f in frontend/*.html; do
   sed "s|__API_BASE__|${API_URL}/api|g" "$f" > "${BUILD_DIR}/$(basename "$f")"
+done
+for f in frontend/*.js; do   # config.js など
+  [ -e "$f" ] && cp "$f" "${BUILD_DIR}/$(basename "$f")"
 done
 
 echo "==> S3 へ同期 (s3://${BUCKET})"

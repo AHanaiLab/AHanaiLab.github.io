@@ -30,6 +30,24 @@
 届いた作品を、タイトル・作者・コメント付きで、Cluster の美術館ワールドに飾ります(2Dは額縁、3Dは台座)。投稿画面に、タイトル欄があります。
 手順は `unity/README.md`。展示する作品は、`tools/export_for_unity.py curate` の表で選びます(不適切な内容は、ここで外す)。
 
+## 3Dの軽量化
+
+3Dは、三角形の数の上限を **10,000** で作ります(以前は 30,000 で、並べると重くなりました)。
+変えるときは、`TRIPO_GEN_PARAMS="face_limit=5000"` を付けて、デプロイします。`smart_low_poly=true,face_limit=8000` で、低ポリにもできます。
+同じ絵を、複数の設定で作って、重さ・見た目・時間を比べるには、`python3 tools/tripo_try.py 絵.png --crop` を使います(GLB の大きさも出ます)。
+展示用の変換(`export_for_unity.py build`)は、3Dごとの三角形の数を出して、`--warn-tris`(既定 15000)を超えたものを警告します。
+
+## 公開用のコピーを作る(GitHub などに公開するとき)
+
+個人・環境に結びつく情報を取り除いた、公開用のコピーを作れます。画面の文言は `frontend/config.js`、公開用の README・LICENSE・CI は `public/` にあります。
+
+```bash
+cp public/deny.example.txt deny.txt     # deny.txt に、自分の名前・メール・ドメイン・AWSのアカウントID・実際のイベント名などを書く(公開しない)
+python3 tools/make_public.py --deny-file deny.txt --out ../oekaki-box-public
+```
+
+メール、アカウントID、API / CloudFront の ID、バケット名、キー、`deny.txt` の文字列が、1つでも残っていれば、エラーで止まります。
+
 ## 監視(問題があればメールで知らせる)
 
 `NOTIFY_EMAIL` を指定していると、問題が起きたときにも、同じアドレスにメールが届きます(購読確認メールの承認が必要)。

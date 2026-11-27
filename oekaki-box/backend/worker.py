@@ -17,12 +17,14 @@ BUCKET = os.environ["INBOX_BUCKET"]
 API_KEY = os.environ.get("TRIPO_API_KEY", "")
 BASE = os.environ.get("TRIPO_API_BASE", "https://openapi.tripo3d.ai/v3").rstrip("/")   # キーを発行したサイトのURL
 
-# image-to-model の指定(Unity/メタバース向け)。費用と重さを抑える設定
+# image-to-model の指定。VR やワールドに飾る前提で、費用と重さを抑える設定。
+# 重さの目安は、三角形の数: 10,000 ならスマホでも軽く、30,000 は10体並べると重くなりやすい。
+# デプロイ時に TRIPO_GEN_PARAMS="face_limit=5000" のように上書きできる(README の「3Dの軽量化」を参照)。
 GEN_PARAMS = {
     "model": "v3.1-20260211",
     "texture": True,
     "pbr": False,          # 色テクスチャのみ(PBR 材質マップは作らない=消費クレジットを抑える)
-    "face_limit": 30000,   # ポリゴン数の上限。メタバース向けに軽量化
+    "face_limit": 10000,   # 三角形の数の上限。以前の 30000 は、並べると重すぎた
     "enable_image_autofix": True,   # 入力画像を自動補正。線画の絵で、比較して最もきれいだった設定
 }
 

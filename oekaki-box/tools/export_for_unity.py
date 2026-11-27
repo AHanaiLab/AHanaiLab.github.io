@@ -59,7 +59,8 @@ def scan(src):
     works = {}
     for jp in glob.glob(os.path.join(src, "**", "*.json"), recursive=True):
         try:
-            meta = json.load(open(jp, encoding="utf-8"))
+            with open(jp, encoding="utf-8") as f:
+                meta = json.load(f)
         except (OSError, ValueError):
             continue
         stem = jp[:-5]
@@ -311,7 +312,7 @@ def cmd_build(a):
 
     works_dir = os.path.join(a.out, "Works")
     shutil.rmtree(works_dir, ignore_errors=True)
-    out, skipped, tris = [], 0, 0
+    out, skipped, tris, heavy = [], 0, 0, []
     for wid, r in sorted(rows.items(), key=lambda kv: kv[1].get("投稿日時", "")):
         mode = mode_of(r)
         if mode == "none":
@@ -336,7 +337,9 @@ def cmd_build(a):
                 "submitted_at": r.get("投稿日時", "")}
         if mode in ("3d", "both"):
             try:
-                tris += glb_to_obj(s["glb"], os.path.join(d, "model.obj"), os.path.join(d, "model_tex.jpg"), 1.0, a.model_tex_size)
+                n_tris = glb_to_obj(s["glb"], os.path.join(d, "model.obj"), os.path.join(d, "model_tex.jpg"), 1.0, a.model_tex_size)
+                tris += n_tris
+                heavy.append((wid, n_tris)) if n_tris > a.warn_tris else None
             except (ValueError, KeyError, struct.error) as e:
                 sys.exit(f"  ! {wid}: 3Dを変換できませんでした: {e}")
             item["model"] = f"Works/{wid}/model.obj"; item["model_texture"] = f"Works/{wid}/model_tex.jpg"
@@ -346,6 +349,8 @@ def cmd_build(a):
     size = sum(os.path.getsize(os.path.join(dp, fn)) for dp, _, fns in os.walk(works_dir) for fn in fns)
     nf, np_ = sum(i["frame_slot"] > 0 for i in out), sum(i["pedestal_slot"] > 0 for i in out)
     print(f"展示: 額縁 {nf} 件 / 3D {np_} 件(飾らない: {skipped} 件)  合計 {size / 1e6:.1f} MB  3Dの三角形 合計 {tris:,}")
+    for wid, n in heavy:
+        print(f"  ! {wid[-8:]}: 三角形 {n:,}(目安 {a.warn_tris:,} 超え)。重いときは、Tripo の face_limit を下げて作り直してください")
     print(f"→ {os.path.abspath(a.out)}  の Works フォルダと works.json を、Unity の Assets/OekakiWorks/ に入れてください")
 
 
@@ -358,6 +363,7 @@ def main():
     ap.add_argument("--max-size", type=int, default=1024, help="作品の画像の長い辺の最大(既定 1024。ワールドを軽くするなら 768 など)")
     ap.add_argument("--frames", type=int, default=15, help="額縁を置く壁の数(既定 15)")
     ap.add_argument("--pedestals", type=int, default=10, help="3Dを置く台座の数(既定 10)")
+    ap.add_argument("--warn-tris", type=int, default=15000, help="3D1体の三角形の数が、これを超えたら警告(既定 15000)")
     ap.add_argument("--model-tex-size", type=int, default=1024, help="3Dの色の画像の最大サイズ(既定 1024)")
     a = ap.parse_args()
     {"curate": cmd_curate, "build": cmd_build}[a.command](a)
