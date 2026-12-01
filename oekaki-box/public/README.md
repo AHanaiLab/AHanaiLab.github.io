@@ -224,8 +224,20 @@ aws cloudformation delete-stack --stack-name oekaki-box
 
 ## ライセンスと免責
 
-MIT ライセンス(`LICENSE`)。AWS、Tripo、Cluster、Unity は、それぞれの会社の製品・サービスで、このプロジェクトは、どの会社とも関係がありません。
+**研究・教育のための、非営利の利用に限り、無償で使えます(商用利用は、できません)。** 詳しくは `LICENSE`(英語が正式な文です)を、お読みください。
+**これは、オープンソースライセンスではありません。**
+
+- できること: 研究や教育のイベントで動かす、手元で改変する。
+- できないこと: 販売、有料のサービスにする、広告や収益のために使う、商用の製品に組み込む。
+- 再配布は、研究利用の人に限り、同じライセンスの文を付けた場合だけです。
+- 研究機関に所属する方は、所属機関の知的財産・研究倫理のルールも、確認してください。
+
+AWS、Tripo、Cluster、Unity は、それぞれの会社の製品・サービスで、このプロジェクトは、どの会社とも関係がありません。それらの利用規約と料金は、利用者の責任で、確認してください。
 現状のまま提供します。本番で使う前に、運営者の責任で、安全性・費用・法令への適合を、確認してください。
+
+## 問い合わせについて
+
+**Issues は、受け付けていません。** 個別の質問や、不具合の対応は、行っていません。
 
 ---
 
@@ -239,4 +251,4 @@ Organizer tools: sync to a local/Drive folder, usage report, email monitoring (k
 Quick start: `OPEN_FROM=... OPEN_UNTIL=... ./deploy.sh` (see the Japanese sections above; UI strings are in `frontend/config.js`).
 **Models are generated light by default (10,000 triangles); tune with `TRIPO_GEN_PARAMS="face_limit=5000"`.**
 Read the "安全と運営者の責任" (safety and organizer responsibility) section before running it publicly: the service is anonymous and unauthenticated, content must be reviewed by a human before display, and 3D generation sends drawings to an external service.
-MIT licensed; not affiliated with AWS, Tripo, Unity or Cluster. The Unity editor script is not fully verified in a real Unity project yet.
+Licensed for **non-commercial research and education use only** (see `LICENSE`; this is not an open-source license). Issues are not accepted. Not affiliated with AWS, Tripo, Unity or Cluster. The Unity editor script is not fully verified in a real Unity project yet.

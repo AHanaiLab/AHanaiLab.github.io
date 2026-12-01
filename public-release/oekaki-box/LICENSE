@@ -1,21 +1,49 @@
-MIT License
+Oekaki Box - Research Use License (non-commercial)
 
-Copyright (c) 2026 oekaki-box contributors
+Copyright (c) 2026 oekaki-box authors. All rights reserved except as granted below.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+(日本語の要約: 研究・教育のための、非営利の利用に限り、無償で、使用・複製・改変できます。
+ 商用利用は、できません。これは、オープンソースライセンスではありません。
+ 英語の本文が、正式な文です。)
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Grant
+   Permission is granted, free of charge, to any person or organization obtaining a copy of this
+   software and associated documentation files (the "Software") ("You") to use, copy and modify the
+   Software solely for non-commercial academic research and education ("Research Use"). Research
+   Use includes running the Software for a research study or an educational event.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+2. Conditions
+   (a) You must keep this license text and the copyright notice in all copies and derivative works.
+   (b) Research Use does not include any commercial use. In particular, You may not sell, license,
+       or rent the Software or derivative works; offer them as a paid product or service; use them
+       for advertising, fundraising or other revenue-generating activities; or incorporate them into
+       a commercial product or service.
+   (c) You may redistribute the Software or derivative works only to others for Research Use, only
+       under this same license, and only together with this license text. You may not sublicense
+       the Software under other terms.
+   (d) Any use other than Research Use requires a separate written permission from the copyright
+       holder.
+
+3. Third-party services and components
+   This license covers only the Software itself. It does not cover third-party services or
+   components that the Software calls or depends on (for example, cloud services, an image-to-3D
+   service, game or VR platforms, and software libraries). You are responsible for complying with
+   their terms, prices and policies.
+
+4. Participants and data
+   If You collect works, comments or other data from people, You alone are responsible for ethical
+   review, informed consent, privacy and data-protection law, and the rules of Your institution.
+   The Software and this license do not provide legal or ethical advice.
+
+5. No warranty
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+   BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NONINFRINGEMENT.
+
+6. Limitation of liability
+   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+   CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+7. Termination
+   Your rights under this license end automatically if You breach it.
