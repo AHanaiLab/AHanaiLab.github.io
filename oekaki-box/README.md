@@ -43,7 +43,7 @@
 
 ```bash
 cp public/deny.example.txt deny.txt     # deny.txt に、自分の名前・メール・ドメイン・AWSのアカウントID・実際のイベント名などを書く(公開しない)
-python3 tools/make_public.py --deny-file deny.txt --out ../oekaki-box-public
+python3 tools/make_public.py --deny-file deny.txt --author "Akiko Hanai" --out ../oekaki-box-public     # --author は、LICENSE の著作権者(省略できる)
 ```
 
 メール、アカウントID、API / CloudFront の ID、バケット名、キー、`deny.txt` の文字列が、1つでも残っていれば、エラーで止まります。

@@ -4,13 +4,14 @@
 使い方(自分の手元で実行する):
   1. public/deny.example.txt を、tools/../deny.txt などにコピーして、自分の名前・メールアドレス・
      所属のドメイン・AWS のアカウントID・実際のイベント名などを、1行に1つ書く(deny.txt は、公開しない)
-  2. python3 tools/make_public.py --deny-file deny.txt --out ../oekaki-box-public
+  2. python3 tools/make_public.py --deny-file deny.txt --author "Akiko Hanai" --out ../oekaki-box-public
   3. 「問題なし」と出たら、できたフォルダを、新しい GitHub のリポジトリとして公開する
 
 何をするか:
   - .aws-sam / inbox / unity_export など、公開しないものを除いて、コピーする
   - 画面の文言(config.js)・README・LICENSE・CI の設定を、public/ の汎用のものに差し替える
   - 受付期間の既定値を消す(デプロイのときに、必ず指定する形にする)。イベントの日付を、例の日付に置き換える
+  - --author を指定すると、LICENSE の著作権者を、その名前にする(deny-file の言葉のうち、この名前に含まれるものは、LICENSE だけ許す)
   - メールアドレス、AWS のアカウントID、API / CloudFront のID、バケット名、キー、--deny-file の文字列が
     残っていないかを調べる。1つでも見つかれば、エラーで終了する(公開してはいけない)
 """
@@ -107,8 +108,9 @@ def transform(out):
                 write(path, new)
 
 
-def scan(out, deny):
+def scan(out, deny, author=""):
     hits = []
+    author_words = {w.lower() for w in deny if author and w.lower() in author.lower()}   # 作者名に含まれる言葉は、LICENSE だけ許す
     for dp, _, fns in os.walk(out):
         for fn in fns:
             path = os.path.join(dp, fn)
@@ -124,7 +126,7 @@ def scan(out, deny):
                         hits.append((os.path.relpath(path, out), i, label, m.group(0)))
                 low = line.lower()
                 for word in deny:
-                    if word.lower() in low:
+                    if word.lower() in low and not (word.lower() in author_words and os.path.relpath(path, out) == "LICENSE"):
                         hits.append((os.path.relpath(path, out), i, "deny-file の文字列", word))
     return hits
 
@@ -133,6 +135,7 @@ def main():
     ap = argparse.ArgumentParser(description="公開用のコピーを作る")
     ap.add_argument("--out", default=os.path.join(os.path.dirname(ROOT), "oekaki-box-public"))
     ap.add_argument("--deny-file", help="残っていてはいけない文字列の一覧(1行に1つ)")
+    ap.add_argument("--author", help="LICENSE の著作権者の名前(例: \"Akiko Hanai\")。省略すると、oekaki-box authors")
     ap.add_argument("--force", action="store_true", help="出力先がすでにあれば、消して作り直す")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
@@ -148,7 +151,10 @@ def main():
     copy_tree(out)
     overlay(out)
     transform(out)
-    hits = scan(out, deny)
+    if a.author:
+        lic = os.path.join(out, "LICENSE")
+        write(lic, read(lic).replace("oekaki-box authors", a.author))
+    hits = scan(out, deny, a.author or "")
     files = sum(len(f) for _, _, f in os.walk(out))
     if hits:
         print(f"\n公開してはいけない情報が、{len(hits)} 件、残っています:")
