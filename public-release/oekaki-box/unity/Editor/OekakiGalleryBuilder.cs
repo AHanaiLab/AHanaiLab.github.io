@@ -39,6 +39,7 @@ public class OekakiGalleryBuilder : EditorWindow
     Vector3 pedestalStart = Vector3.zero, pedestalStep = new Vector3(2f, 0f, 0f);
 
     int maxTextureSize = 1024;
+    int mobileMaxTextureSize = 512;              // スマホ・Quest(Android / iOS)向けの、画像の最大サイズ。アップロードは機種ごとに作られるので、小さくして、ワールドを軽くする
     Vector2 scroll;
 
     [MenuItem("Oekaki/ギャラリーを作る")]
@@ -50,7 +51,8 @@ public class OekakiGalleryBuilder : EditorWindow
         EditorGUILayout.LabelField("材料", EditorStyles.boldLabel);
         worksFolder = EditorGUILayout.TextField("作品のフォルダ", worksFolder);
         baseMaterial = (Material)EditorGUILayout.ObjectField("材質の元", baseMaterial, typeof(Material), false);
-        maxTextureSize = EditorGUILayout.IntPopup("画像の最大サイズ", maxTextureSize, new[] { "512", "1024", "2048" }, new[] { 512, 1024, 2048 });
+        maxTextureSize = EditorGUILayout.IntPopup("画像の最大サイズ(PC)", maxTextureSize, new[] { "512", "1024", "2048" }, new[] { 512, 1024, 2048 });
+        mobileMaxTextureSize = EditorGUILayout.IntPopup("画像の最大サイズ(スマホ・Quest)", mobileMaxTextureSize, new[] { "256", "512", "1024" }, new[] { 256, 512, 1024 });
 
         EditorGUILayout.Space();
         EditorGUILayout.LabelField("額縁(2D)", EditorStyles.boldLabel);
@@ -201,13 +203,29 @@ public class OekakiGalleryBuilder : EditorWindow
     {
         var ti = AssetImporter.GetAtPath(path) as TextureImporter;
         if (ti == null) return;
+        bool changed = false;
         if (ti.maxTextureSize != maxTextureSize || ti.textureType != TextureImporterType.Default || ti.npotScale != TextureImporterNPOTScale.None)
         {
             ti.textureType = TextureImporterType.Default;
             ti.maxTextureSize = maxTextureSize;
             ti.npotScale = TextureImporterNPOTScale.None;   // 縦横比をそのまま保つ
-            ti.SaveAndReimport();
+            changed = true;
         }
+        // アップロードでは、Android(Quest を含む)・iOS・Windows・Mac の版が、それぞれ作られ、機種ごとの設定が反映される。
+        // スマホ・Quest の版だけ、画像を小さくする。
+        int mobile = Mathf.Min(maxTextureSize, mobileMaxTextureSize);
+        foreach (var platform in new[] { "Android", "iPhone" })
+        {
+            var settings = ti.GetPlatformTextureSettings(platform);
+            if (!settings.overridden || settings.maxTextureSize != mobile)
+            {
+                settings.overridden = true;
+                settings.maxTextureSize = mobile;
+                ti.SetPlatformTextureSettings(settings);
+                changed = true;
+            }
+        }
+        if (changed) ti.SaveAndReimport();
     }
 
     void Apply(Renderer r, string texPath, string id, string kind)

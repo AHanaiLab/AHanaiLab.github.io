@@ -1,5 +1,31 @@
 # Cluster の美術館ワールドに、作品を飾る(Unity)
 
+## Unity 6000.2.6f2 と Cluster Creator Kit で使うために
+
+Cluster の公式ドキュメント([Installing Unity](https://docs.cluster.mu/creatorkit/en/installation/install-unity/))では、**Creator Kit 3.0.0 以降の推奨は、Unity 6000.2.6f2** です。そのバージョンで使えるように、次の点に注意してください。
+
+**環境の用意**
+1. Unity Hub から、**Unity 6000.2.6f2** と、追加モジュールを入れます。macOS は、Android Build Support、iOS Build Support、Windows Build Support (Mono)。Windows は、Android、iOS、Mac Build Support (Mono)。
+2. プロジェクトは、公式の[テンプレート](https://github.com/ClusterVR/ClusterCreatorKitTemplate)から始めるのが、安全です。自分で作るなら、**「3D (Built-In Render Pipeline)」**を選びます。**URP と HDRP は、Creator Kit が対応していません。**
+3. 古い Unity 2021.3.4f1 のプロジェクトを、更新する場合は、先に Creator Kit を **v3.3.0** に更新してから、Unity Hub でエディターのバージョンを変えます。そのあと、Creator Kit を最新にします([Updating Unity](https://docs.cluster.mu/creatorkit/en/installation/update-unity/))。更新の前に、**プロジェクトの、バックアップ**を取ってください。
+
+**このスクリプトを、使うときの決まり**(公式の[Unity specifications details](https://docs.cluster.mu/creatorkit/en/world/unity-spec/)より)
+- **エディタ用のスクリプトは、使えます。** `Assets/Editor/` に置いた C# は、アップロードに含まれず、ワールドの動作にも、影響しません(「Editor フォルダの、補助ツールには、C# を使ってよい」と書かれています)。
+- **ワールドの中で動く C# は、動きません。** アプリが対応しているものだけです。このスクリプトは、エディタの中で、額縁や3Dを並べるだけで、ワールドには、C# を持ち込みません。
+- **描画は、Built-in Render Pipeline です。** 材質は、Standard や Unlit/Texture など、**Built-in のシェーダー**を使います。URP のシェーダーは、使いません。
+- **透明(AlphaBlend)は、スマホで重い**ので、避けます([Graphics](https://docs.cluster.mu/creatorkit/en/world/unity-spec/graphics/))。作品は、透明を使わない、ふつうの不透明の材質が、おすすめです。
+- **アップロードは、Android(Quest を含む)・iOS・Windows・Mac の、4つの版が、それぞれ作られます**([Unity specifications details](https://docs.cluster.mu/creatorkit/en/world/unity-spec/))。スマホ・Quest の画像を小さくする設定が、このスクリプトに入っています(「画像の最大サイズ(スマホ・Quest)」、既定 512)。
+- **文字は、画像にした説明板(`plate.png`)を、おすすめします。** 旧式の `TextMesh` は、Cluster の対応が、確認できていません。文字の部品を使うなら、公式が対応している TextMesh Pro(`com.unity.ugui` 2.0.0)を使います([Available assets](https://docs.cluster.mu/creatorkit/en/world/unity-spec/asset/))。
+
+**3Dの取り込みについて**
+- このリポジトリの、`export_for_unity.py` が作る **OBJ + 画像(JPEG)**は、パッケージを追加せずに、Unity に入り、**Built-in の材質**で、表示できます。Cluster では、この方式をおすすめします。
+- GLB を、glTFast で直接取り込む方法は、手早いですが、glTFast が作る材質のシェーダーが、Cluster で使えるかは、確認できていません。また、画像の縮小や、三角形の数の確認が、行われません。使うときは、**小さなテスト用のワールドで、アップロードして、見え方を、確かめてから**にしてください。
+
+**うまくいかないとき**
+- Unity 6 で、スクリプトに、エラーが出たら、Console のメッセージを、そのまま、教えてください。
+- 容量や三角形の数の、具体的な上限は、公式のドキュメントでは、見つけられませんでした。アップロードの最初の段階(World validation)で、検査されます。エラーが出たら、内容を見て、画像を小さく、または、三角形を減らしてください。
+
+
 届いた作品を、タイトル・作者・コメント付きで飾ります。
 - **2D**:額縁に入れて、壁に(額縁を置く壁: 15 か所)
 - **3D**:台座の上に(台座: 10 か所)。説明板も一緒に
