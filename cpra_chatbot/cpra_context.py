@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-"""個人化コンテキストの引き当て。
+"""cpra_status（ペルソナプロンプトに挿入する文章）の引き当て。
 
     from datetime import date
-    from cpra_context import ContextStore, period_code
+    from cpra_context import StatusStore, period_code
 
-    store = ContextStore("output/contexts_1458.jsonl")
+    store = StatusStore()
     period = period_code(today=date.today(), birth_date=date(2026, 6, 1))   # 例: "P4"
-    if period is not None:
-        context = store.get(period, [3, 1, 3, 3, 2])     # Q1〜Q5 の回答（1〜3）
+    status = store.get(period, [3, 1, 3, 3, 2])     # Q1〜Q5 の回答（1〜3）。対象外の時期や未回答なら決まった文面
 """
 import json
+import os
 from datetime import date
 from typing import Optional, Sequence
 
@@ -66,10 +66,21 @@ def context_id(period: str, answers: Sequence[int]) -> str:
     return f"{period}-{''.join(str(a) for a in answers)}"
 
 
-class ContextStore:
-    """contexts_1458.jsonl を読み込み、IDで引けるようにする。"""
+# 対象外の時期（出産予定日の30日前〜産後30日）や、5問にまだ答えていない時に入れる文面
+FALLBACK_STATUS = (
+    "（5つの質問への回答がまだない、または出産前後で質問の対象外の時期。時期も困りごとも分かっていない）\n"
+    "■現在の時期: 不明（出産の前後かもしれない）\n"
+    "■全体像: 分からない。妊娠中か産後か、何に困っているかを決めつけず、本人が話すことから知る。\n"
+    "■避けたいこと: 状況を決めつけた話／パートナーや実家に頼れる前提の話\n"
+    "■案内できる相談先: かかりつけの産院（医師・助産師）、地域の保健センター（保健師）"
+)
+DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output", "cpra_status_1458.jsonl")
 
-    def __init__(self, path: str = "output/contexts_1458.jsonl"):
+
+class StatusStore:
+    """cpra_status_1458.jsonl を読み込み、時期と回答で引けるようにする。"""
+
+    def __init__(self, path: str = DEFAULT_PATH):
         self._by_id = {}
         with open(path, encoding="utf-8") as f:
             for line in f:
@@ -80,9 +91,11 @@ class ContextStore:
         return len(self._by_id)
 
     def record(self, period: str, answers: Sequence[int]) -> dict:
-        """コンテキスト本文に加え、使用ナレッジIDなどの付帯情報も含む1件分を返す。"""
+        """本文に加え、全体像・使用ナレッジID・ペルソナの出現確率などを含む1件分を返す。"""
         return self._by_id[context_id(period, answers)]
 
-    def get(self, period: str, answers: Sequence[int]) -> str:
-        """システムプロンプトに入れるコンテキスト本文を返す。"""
-        return self.record(period, answers)["context"]
+    def get(self, period: Optional[str], answers: Optional[Sequence[int]]) -> str:
+        """$prompt_session_attributes.cpra_status$ に入れる文章を返す。"""
+        if period is None or answers is None:
+            return FALLBACK_STATUS
+        return self.record(period, answers)["cpra_status"]

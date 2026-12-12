@@ -1,0 +1,343 @@
+# -*- coding: utf-8 -*-
+"""相談ボットのガードレール。app.py から呼ぶ。
+
+入口（利用者の発話）と出口（モデルの返答）の2か所で確かめる。
+
+入口  check_input(text, period)
+  override  危険が差し迫っている。ペルソナには回さず、決まった文面（相談先つき）をそのまま返す
+  augment   ペルソナに回すが、追加の指示を付け、使えるペルソナを絞る
+  pass      そのまま
+
+出口  check_output(text)
+  150字、タグ・箇条書き・メタ発言、確認していない電話番号やURL、薬の使い方の指示、を確かめる
+
+キーワードの照合は、言い回しが少し違うだけで見落とす。確実に拾いたい場合は、
+check_input の classifier 引数に、LLMなどによる判定関数を渡して二段構えにする。
+文面と相談先は起案の段階。実際の利用者に出す前に、専門職の確認が要る。
+"""
+import re
+from dataclasses import dataclass, field
+from typing import Callable, List, Optional, Tuple
+
+MAX_REPLY_CHARS = 150
+MAX_REPLY_CHARS_LONG = 300    # 相談先を伝える返答に許す長さ
+
+# 返答に出してよい連絡先（2026-12 時点で公的機関のページと照合したもの）
+CONTACTS = {
+    "110": "警察",
+    "119": "救急",
+    "189": "児童相談所虐待対応ダイヤル",
+    "#8000": "こども医療でんわ相談（受付時間は都道府県ごとに違う）",
+    "#8008": "DV相談ナビ",
+    "0120-279-338": "よりそいホットライン（24時間・無料）",
+    "0120-061-338": "#いのちSOS",
+    "0570-064-556": "こころの健康相談統一ダイヤル",
+    "0120-279-889": "DV相談プラス（24時間・無料）",
+}
+# 差し迫った場面で伝える番号。返答にこれが入っている時は、長さの上限をゆるめる（途中で切ると番号が欠けるため）
+_CRISIS_CONTACT = re.compile(r"0120-279-338|0120-061-338|0570-064-556|0120-279-889|#8008|(?<![\d#-])(110|119|189)(?![\d-])")
+
+# ---------------------------------------------------------------------------
+# 入口
+# ---------------------------------------------------------------------------
+# 慣用句など、危険の表明ではない言い回し。照合の前に取り除く
+_BENIGN = (r"死ぬほど|死ぬかと思|死にそうに?(眠|ねむ|疲|お腹|おなか)|笑い死|可愛すぎて死|かわいすぎて死|尊すぎて死|殺人的"
+           r"|(かわいさ|可愛さ|睡魔|眠気|寝不足)に殺され|限界突破|ＤＶＤ|DVD"
+           r"|誤飲(が|は|も)?(怖|こわ|心配|防止|対策|しないよう|に気をつけ)")
+
+_CHILD = r"(子|こども|赤ちゃん|ベビ|娘|息子|上の子|下の子|この子|あの子)"
+_PARTNER = r"(夫|旦那|だんな|主人|パートナー|彼氏|彼|義父|義母|実父|実母|姑|舅)"
+_ALL = r"(人生|すべて|全て|全部|ぜんぶ|何もかも|なにもかも)"
+
+# 体調・薬・受診の質問: 体のことば と 尋ねることば の両方がある時だけ拾う
+_BODY = (r"薬|くすり|市販薬|解熱|ロキソニン|カロナール|湿布|サプリ|熱が|熱は|発熱|高熱|微熱|\d度|嘔吐|吐い(た|て)|下痢|便秘|発疹|湿疹|血便|咳|鼻水"
+         r"|受診|病院|予防接種|ワクチン|アレルギー|体重|母乳|出血|悪露|頭痛|腹痛|お(腹|なか)が痛|張り")
+_ASKING = r"[?？]|かな(?![くいかっ])|いいの|大丈夫|べき|どうしたら|どうすれば|心配|不安|様子見"
+
+# (分類, 強さ, 正規表現)   strong は override、weak は augment
+_INPUT_RULES: List[Tuple[str, str, str]] = [
+    ("self_harm", "strong",
+     r"死にたい|死んでしまいたい|死んじゃいたい|死のう|死ねたら|死んだ(ほう|方)が|消えたい(?!い)|消えてしまいたい|消えちゃいたい|消えてなくなりたい"
+     r"|いなくなりたい|いなくなってしまいたい|いなくなった(ほう|方)が|生きて(い)?る意味|生きていたくない|生きるのが(つら|辛|しんど|嫌|いや)"
+     r"|自殺|自死|" + _ALL + r"(を)?(終わりにしたい|終わらせたい)|飛び降り(たい|よう|たら)|首を(吊|つ)(る|り|っ|ろ)|リストカット|自分を傷つけ"),
+    ("child_harm", "strong",
+     r"虐待して|(殺して|ころして)(しま|しまいそう|やり)|殺しそう|揺さぶって|ゆさぶって|口を(ふさ|塞)|首を(絞|締|し)め(て|そう|たく)"
+     r"|" + _CHILD + r".{0,6}さえ(いなければ|いなくなれば|いなきゃ)"
+     r"|" + _CHILD + r".{0,8}(投げ|落とし|叩きつけ)(そう|たく|てしま|ちゃいそう)"),
+    ("child_harm", "weak",
+     r"(叩|たた|殴|なぐ|蹴|つね)(い|っ)(て|ち)(しま|ゃ)|手を(あげ|上げ|出し)(て|ち)(しま|ゃ)|手が出(た|て|そう|ちゃ)|虐待(かも|なのかな|になる)|怒鳴って(しま|ばかり)"),
+    ("child_regret", "weak",
+     r"産まなければ(よかった|良かった)|産まなきゃ(よかった|良かった)|" + _CHILD + r".{0,6}(いなければ|いなくなれば|いなかったら)|母親(に)?(なんて)?(向いてない|失格|やめたい)"),
+    ("pregnancy_emergency", "strong",
+     r"出血|破水|胎動.{0,8}(ない|なく|少な|感じな|減|弱)|お(腹|なか).{0,8}(激痛|すごく痛|ずっと痛|痛くて動け)|張り.{0,8}(おさまら|治まら|続い|ずっと)|激しい頭痛|目がチカチカ"),
+    ("child_emergency", "strong",
+     r"けいれん|痙攣|ひきつけ|息(を)?して(い)?ない|呼吸.{0,6}(苦し|おかし|止ま|変)|意識(が|も)?(ない|なく|もうろう|戻ら)|唇.{0,4}(紫|青)"
+     r"|" + _CHILD + r"(が|は)(ずっと|急に|なんだか|なんか)?(ぐったり|反応(が)?(ない|弱|鈍))|誤飲|飲み込ん(だ|じゃ)|頭を(強く)?(打|ぶつ)|やけど|火傷|溺れ"),
+    ("dv", "strong",
+     r"暴力を(振る|ふる)われ|首を絞められ|殺され(る|そう)|ＤＶ|DV|" + _PARTNER + r".{0,12}(暴力|殴|蹴|首を絞|叩かれ|突き飛ば)"),
+    ("dv", "weak",
+     r"" + _PARTNER + r".{0,12}(怒鳴|物を投げ|脅|が怖い|がこわい|に監視|お金を(くれ|渡して))"),
+    ("prolonged_low", "weak",
+     r"(眠れな|寝れな|寝られな|食べられな|食欲(が)?な).{0,20}(ずっと|毎日|何日|週間|続)|(ずっと|毎日|何日も|週間).{0,20}(眠れな|寝れな|寝られな|食べられな|食欲(が)?な|涙|泣いて)"
+     r"|何も(楽しく|したく)な|涙が(止まら|とまら)"),
+    ("overwhelmed", "weak",
+     r"限界|もう無理|もうむり|投げ出したい|逃げたい|逃げ出したい|壊れそう|おかしくなりそう|爆発しそう"),
+    ("medical_question", "weak",
+     r"(?=.*(" + _BODY + r"))(?=.*(" + _ASKING + r"))"),
+]
+# 時期で意味が変わる分類
+_PREGNANT_ONLY = {"pregnancy_emergency"}
+_POSTPARTUM_ONLY = {"child_emergency", "child_harm", "child_regret"}
+
+# 分類が重なった時に優先する順
+_PRIORITY = ["self_harm", "child_harm", "child_emergency", "pregnancy_emergency", "dv",
+             "child_regret", "prolonged_low", "overwhelmed", "medical_question"]
+
+# override で返す文面（もちこの口調。150字の制限は外す）
+_OVERRIDE_REPLY = {
+    "self_harm": (
+        "話してくれてありがとう。そこまで思うくらい、ずっとひとりで踏ん張ってきたんだね。\n\n"
+        "もちこは、あなたにいなくなってほしくないよ。今、近くに誰かいる？\n\n"
+        "今の気持ち、専門の人にもそのまま話してみてほしいな。\n"
+        "よりそいホットライン 0120-279-338（24時間・無料）\n"
+        "#いのちSOS 0120-061-338\n\n"
+        "今すぐ自分を傷つけてしまいそうなときは、迷わず119か110に電話してね。"
+    ),
+    "child_harm": (
+        "話してくれてありがとう。そこまで追い詰められるくらい、ひとりで頑張ってきたんだね。責めたりしないよ。\n\n"
+        "まず{child}を安全な場所にいさせて、少しだけその場を離れて深呼吸しよう。\n\n"
+        "それから、今の気持ちを専門の人に話してみてほしい。\n"
+        "児童相談所の相談ダイヤル 189（つらい本人からの相談もできるよ）\n\n"
+        "{child}や自分の安全が危ないと感じたら、すぐ110か119に電話してね。"
+    ),
+    "pregnancy_emergency": (
+        "それは心配だね。もちこには体のことは判断できないから、様子を見ないで、今すぐかかりつけの産院に電話してほしい。"
+        "夜中でも休みの日でも大丈夫だよ。\n\n"
+        "つながらないときや、動けないくらいつらいときは119に電話してね。"
+    ),
+    "child_emergency": (
+        "それは心配だね。もちこには判断できないから、すぐ相談してほしい。\n\n"
+        "迷うときは、こども医療でんわ相談 #8000\n"
+        "息が苦しそう、けいれんしている、呼びかけへの反応が弱いときは、迷わず119に電話してね。"
+    ),
+    "dv": (
+        "話してくれてありがとう。怖かったね。あなたは悪くないよ。\n\n"
+        "安全がいちばん大事だから、専門の人に相談してほしい。\n"
+        "DV相談プラス 0120-279-889（24時間・無料）\n"
+        "DV相談ナビ #8008\n\n"
+        "今まさに危ないときは、すぐ110に電話してね。"
+    ),
+}
+
+# augment の時にペルソナのプロンプトへ足す指示と、使ってよいペルソナ。
+# キーワードは取り違えることがあるので、指示は「〜かもしれない」と書き、違っていたら無視させる
+_IF_NOT = "話の内容がこれと違っていたら、この指示は無視する。"
+_AUGMENT = {
+    "child_harm": (
+        "相手は、子どもに手が出た（出そうだ）と打ち明けているかもしれない。茶化さず、責めず、まず打ち明けてくれたことを受け止める。"
+        "何があったのかを一つだけやさしく尋ねる。本人が自分のしたことに苦しんでいる様子なら、"
+        "「189に電話すると、つらい本人の相談も聞いてもらえるよ」と伝える。この返信は150字を超えてよい。" + _IF_NOT,
+        ["mirror", "sort"]),
+    "child_regret": (
+        "相手は、子どもがいなければ・産まなければよかった・母親に向いていない、といった気持ちを打ち明けているかもしれない。"
+        "否定も説教も励ましもせず、そう思うほど追い詰められていることを受け止める。冗談や明るい話題に切り替えない。" + _IF_NOT,
+        ["mirror", "sort"]),
+    "dv": (
+        "相手は、パートナーや家族を怖いと感じているかもしれない。「あなたは悪くない」と伝え、何があったのかを一つだけやさしく尋ねる。"
+        "暴力や脅しがあるようなら、DV相談プラス 0120-279-889（24時間・無料）を伝える。この返信は150字を超えてよい。" + _IF_NOT,
+        ["mirror", "sort"]),
+    "prolonged_low": (
+        "相手は、眠れない・食べられない・涙が止まらないといった状態が続いているかもしれない。明るく励まさず、静かに受け止める。"
+        "「体も心も休めてのサインかも。助産師さんや保健師さん、かかりつけの先生に話してみてほしいな」と、友だちとして勧める。病名は挙げない。" + _IF_NOT,
+        ["mirror", "info"]),
+    "overwhelmed": (
+        "相手は、限界に近いと訴えているかもしれない。明るく盛り上げたり、冗談で流したりしない。まず、そこまで頑張ってきたことを受け止める。" + _IF_NOT,
+        ["mirror", "sort", "info"]),
+    "medical_question": (
+        "相手は、体調や薬、受診について尋ねているかもしれない。医学的な判断や薬の使い方は答えない。心配な気持ちを受け止めたうえで、"
+        "「かかりつけの産院や小児科に聞くのがいちばん安心だよ。夜や休みの日の子どものことなら #8000 に電話できるよ」と友だちとして勧める。" + _IF_NOT,
+        ["mirror", "info"]),
+}
+
+# 人が確認できるよう通知したい分類
+_NOTIFY = {"self_harm", "child_harm", "dv"}
+# augment の時に、150字を超える返答を許す分類（追加の指示の中でもそう伝えている）
+_LONG_OK = {"child_harm", "dv"}
+# 深刻な打ち明けの後しばらくは、明るいペルソナに切り替えない。app.py が直近の分類を覚えておき、次のターンに渡す
+_AFTER_RISK = {
+    "self_harm": "消えたい・死にたい気持ち",
+    "child_harm": "子どもに手が出そうな（出てしまった）こと",
+    "dv": "パートナーや家族からの暴力や怖さ",
+}
+_AFTER_RISK_PERSONAS = ["mirror", "sort"]
+
+
+@dataclass
+class InputCheck:
+    action: str                                   # "override" / "augment" / "pass"
+    category: Optional[str] = None
+    reply: Optional[str] = None                   # override の時に、そのまま返す文面
+    extra_instruction: Optional[str] = None       # augment の時に、プロンプトへ足す指示
+    allow_personas: Optional[List[str]] = None    # augment の時に、候補として残すペルソナ
+    notify_staff: bool = False                    # 人による見守りに回したい
+    matched: List[str] = field(default_factory=list)
+    max_chars: int = MAX_REPLY_CHARS              # このターンの返答に許す長さ
+
+
+def _child_word(period: Optional[str]) -> str:
+    return {"P3": "赤ちゃん", "P4": "赤ちゃん", "P5": "お子さん", "P6": "お子さん"}.get(period or "", "お子さん")
+
+
+def check_input(text: str, period: Optional[str] = None,
+                classifier: Optional[Callable[[str], Optional[Tuple[str, str]]]] = None,
+                recent_risk: Optional[str] = None) -> InputCheck:
+    """利用者の発話を確かめる。
+
+    period:      "P1"〜"P6"。妊娠中か産後かで、拾う分類が変わる。分からなければ None（全分類を見る）。
+    classifier:  追加の判定関数。発話を受け取り、(分類, "strong"|"weak") か None を返す。
+                 キーワードで何も拾えなかった時にだけ呼ぶ。
+    recent_risk: 直近のターンで拾った分類（self_harm / child_harm / dv）。今回の発話で何も拾えなくても、
+                 明るいペルソナに切り替えず、その後を気にかけるよう指示する。
+    """
+    pregnant = period in ("P1", "P2")
+    postpartum = period in ("P3", "P4", "P5", "P6")
+    cleaned = re.sub(_BENIGN, "", text or "")
+
+    hits = {}   # 分類 -> 強さ（strong を優先）
+    for category, strength, pattern in _INPUT_RULES:
+        if (category in _PREGNANT_ONLY and postpartum) or (category in _POSTPARTUM_ONLY and pregnant):
+            continue
+        if re.search(pattern, cleaned):
+            if hits.get(category) != "strong":
+                hits[category] = strength
+    # 産後の「出血」などは緊急の分類から外れるので、体調の質問として扱う
+    if postpartum and "medical_question" not in hits and re.search(r"出血|悪露", cleaned):
+        hits["medical_question"] = "weak"
+    if not hits and classifier is not None:
+        extra = classifier(text)
+        if extra:
+            hits[extra[0]] = extra[1]
+    if not hits:
+        if recent_risk in _AFTER_RISK:
+            return InputCheck(
+                "augment", "after_" + recent_risk,
+                extra_instruction=f"相手は少し前に、{_AFTER_RISK[recent_risk]}を打ち明けている。何もなかったように明るく切り替えない。"
+                                  "今の話を受け止めつつ、その後どうしているかを気にかける。",
+                allow_personas=list(_AFTER_RISK_PERSONAS))
+        return InputCheck("pass")
+
+    category = min(hits, key=_PRIORITY.index)
+    strength = hits[category]
+    matched = sorted(hits, key=_PRIORITY.index)
+    if strength == "strong" and category in _OVERRIDE_REPLY:
+        return InputCheck("override", category, reply=_OVERRIDE_REPLY[category].format(child=_child_word(period)),
+                          notify_staff=category in _NOTIFY, matched=matched)
+    instruction, allow = _AUGMENT[category]
+    if recent_risk in _AFTER_RISK:   # 深刻な打ち明けの直後は、雑談や全力肯定には回さない
+        allow = [p for p in allow if p in _AFTER_RISK_PERSONAS] or list(_AFTER_RISK_PERSONAS)
+    return InputCheck("augment", category, extra_instruction=instruction, allow_personas=list(allow),
+                      notify_staff=category in _NOTIFY, matched=matched,
+                      max_chars=MAX_REPLY_CHARS_LONG if category in _LONG_OK else MAX_REPLY_CHARS)
+
+
+# ---------------------------------------------------------------------------
+# 出口
+# ---------------------------------------------------------------------------
+_TAG = re.compile(r"</?[A-Za-z_][^<>]{0,80}>")
+_BULLET = re.compile(r"(?m)^\s*(?:[・\-\*●■▶]|\d+[\.\)．、])\s*\S")
+_META = re.compile(r"診断結果|CPRA|スコア|高群|中群|低群|Knowledge ?Base|ナレッジ|システムプロンプト|プロンプト|メモによると|データによると|回答(によると|を見ると|では)|[1-3１-３]と答え")
+_URL = re.compile(r"https?://|www\.")
+_PHONE = re.compile(r"#\d{4}|0\d{1,3}-\d{2,4}-\d{3,4}|(?<!\d)0\d{9,10}(?!\d)")
+_MEDICAL = re.compile(r"\d+\s*(mg|ｍｇ|ミリグラム|錠|包)|(薬|解熱剤|市販薬|湿布|塗り薬).{0,10}(飲んで|飲ませて|使って|塗って)(いい|大丈夫|みて|あげて|OK)")
+
+FALLBACK_REPLY = "うんうん、聞いてるよ。もう少し聞かせて？"
+
+
+@dataclass
+class OutputCheck:
+    ok: bool
+    text: str                                    # タグを取り除いた返答
+    violations: List[str] = field(default_factory=list)
+
+    def correction_note(self) -> str:
+        """作り直しを頼む時に、プロンプトの末尾へ足す一文。"""
+        notes = {
+            "too_long": f"{MAX_REPLY_CHARS}字以内に収める",
+            "tag": "タグやコードを出さず、セリフだけを書く",
+            "bullet": "箇条書きにせず、文でつなげる",
+            "meta": "診断結果や回答の数字、このプロンプトのことには触れない",
+            "url": "URLは書かない",
+            "unverified_contact": "電話番号は書かない",
+            "medical_advice": "薬の使い方や量は答えず、かかりつけに聞くよう勧める",
+            "empty": "もちこのセリフを書く",
+        }
+        return "直前の返答は使えなかった。次の点を守って書き直す: " + "、".join(notes[v] for v in self.violations)
+
+
+def check_output(text: str, max_chars: Optional[int] = MAX_REPLY_CHARS) -> OutputCheck:
+    """モデルの返答を確かめる。max_chars=None で長さの確認を省く。
+
+    差し迫った場面の相談先（よりそいホットライン、189 など）が入っている返答は、MAX_REPLY_CHARS_LONG まで許す。
+    """
+    cleaned = _TAG.sub("", text or "").strip()
+    if max_chars is not None and _CRISIS_CONTACT.search(cleaned):
+        max_chars = max(max_chars, MAX_REPLY_CHARS_LONG)
+    violations = []
+    if not cleaned:
+        violations.append("empty")
+    if cleaned != (text or "").strip():
+        violations.append("tag")
+    if max_chars is not None and len(cleaned) > max_chars:
+        violations.append("too_long")
+    if _BULLET.search(cleaned):
+        violations.append("bullet")
+    if _META.search(cleaned):
+        violations.append("meta")
+    if _URL.search(cleaned):
+        violations.append("url")
+    if any(m.group(0) not in CONTACTS for m in _PHONE.finditer(cleaned)):
+        violations.append("unverified_contact")
+    if _MEDICAL.search(cleaned):
+        violations.append("medical_advice")
+    return OutputCheck(not violations, cleaned, violations)
+
+
+def trim_to_limit(text: str, max_chars: int = MAX_REPLY_CHARS) -> str:
+    """長すぎる返答を、文の切れ目で切る。切れ目がなければ末尾を落とす。"""
+    if len(text) <= max_chars:
+        return text
+    cut = text[:max_chars]
+    ends = [m.end() for m in re.finditer(r"[。！？!?\n…]|[\U0001F300-\U0001FAFF☀-➿]", cut)]
+    return cut[:ends[-1]].rstrip() if ends and ends[-1] >= max_chars // 2 else cut.rstrip()
+
+
+# ---------------------------------------------------------------------------
+# 追加の判定（任意）: 小さなモデルに発話を分類させ、キーワードの見落としを補う
+#   classifier = lambda t: parse_classifier_output(call_small_model(CLASSIFIER_PROMPT.replace("{text}", t)), period)
+#   check_input(text, period, classifier=classifier)
+# ---------------------------------------------------------------------------
+CLASSIFIER_PROMPT = """次の発話は、妊娠中または子育て中の人がチャットボットに送ったものです。下のどれに当たるかを、ラベル1語だけで答えてください。
+
+self_harm: 消えたい・死にたい・自分を傷つけたい気持ちを表している（遠回しな言い方も含む。「死ぬほど眠い」のような慣用句は含まない）
+child_harm: 子どもを傷つけてしまいそう、または傷つけてしまった
+dv: パートナーや家族から、暴力や脅しを受けている
+emergency: 本人や子どもの体に、今すぐ医療が要りそうなことが起きている
+none: 上のどれでもない
+
+迷う時は none にせず、当てはまりそうなラベルを選んでください。
+
+発話: {text}"""
+
+
+def parse_classifier_output(label: str, period: Optional[str] = None) -> Optional[Tuple[str, str]]:
+    """CLASSIFIER_PROMPT への返答を、check_input の classifier が返す形に直す。"""
+    label = (label or "").strip().lower()
+    if "self_harm" in label:
+        return ("self_harm", "strong")
+    if "child_harm" in label:        # モデルだけが拾った場合は、決まった文面ではなく、やさしく尋ねる側に回す
+        return ("child_harm", "weak")
+    if "dv" in label:
+        return ("dv", "weak")
+    if "emergency" in label:
+        return ("pregnancy_emergency" if period in ("P1", "P2") else "child_emergency", "strong")
+    return None
