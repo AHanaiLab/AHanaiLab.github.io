@@ -133,10 +133,61 @@ expect("雑談が10%台で出る", 0.10 <= probs["chat"] < 0.20, True)
 d = O.choose([3, 3, 3, 3, 3], allow=["mirror", "sort"], rng=rng)
 expect("候補の絞り込み", set(d.eligible) <= {"mirror", "sort"}, True)
 
+# ---- 1段目: 誰が答えるか ---------------------------------------------------
+expect("JSON（コードブロックつき）", O.parse_router_output('```json\n{"mochiko":0.2,"pen_sensei":0.7,"muchiko":0.1}\n```'),
+       {"mochiko": 0.2, "pen_sensei": 0.7, "muchiko": 0.1})
+expect("JSON（正規化）", O.parse_router_output('{"mochiko":2,"pen_sensei":1,"muchiko":1}')["mochiko"], 0.5)
+for bad in ("", "いいえ", '{"mochiko":0.5}', '{"mochiko":-1,"pen_sensei":1,"muchiko":1}', '{"mochiko":"a","pen_sensei":1,"muchiko":1}', '{"mochiko":0,"pen_sensei":0,"muchiko":0}'):
+    expect(f"読めないJSON「{bad[:12]}」", O.parse_router_output(bad), None)
+for text, want in [("ストレッチしようかな", "muchiko"), ("夜泣きって何ヶ月まで続くの？", "pen_sensei"), ("産後ケアってどこに相談したらいい？", "mochiko"),
+                   ("疲れた〜", "mochiko"), ("こんにちは", "mochiko")]:
+    kp = O.keyword_router(text)
+    expect(f"簡易版「{text}」", max(kp, key=kp.get), want)
+    expect(f"簡易版の合計「{text}」", abs(sum(kp.values()) - 1) < 1e-9, True)
+rng = random.Random(3)
+picks = Counter(O.choose_route([2, 2, 2, 2, 2], router_probs={"mochiko": 0.80, "pen_sensei": 0.12, "muchiko": 0.08}, rng=rng).agent for _ in range(20000))
+expect("しきい値未満（8%）は出ない", picks["muchiko"], 0)
+expect("12%は、候補の中の割合で出る", abs(picks["pen_sensei"] / 20000 - 0.12 / 0.92) < 0.01, True)
+r = O.choose_route([2, 2, 2, 2, 2], router_probs={"mochiko": 0.1, "pen_sensei": 0.1, "muchiko": 0.8}, allow_agents=["mochiko"], rng=rng)
+expect("答え手の絞り込み", (r.agent, r.persona is not None), ("mochiko", True))
+expect("むちこ・ぺん先生はペルソナなし", O.choose_route([2, 2, 2, 2, 2], router_probs={"mochiko": 0, "pen_sensei": 0, "muchiko": 1}).persona, None)
+expect("答え手ごとの上限", {a: v["max_chars"] for a, v in O.AGENTS.items()}, {"mochiko": 150, "pen_sensei": 200, "muchiko": 150})
+for text, period, agents in [("もう限界", "P4", ["mochiko"]), ("イライラして叩いてしまった", "P6", ["mochiko"]),
+                             ("ずっと眠れない日が続いてる", "P3", ["mochiko", "pen_sensei"]), ("予防接種のあと熱が出たけど大丈夫かな", "P4", ["pen_sensei", "mochiko"])]:
+    expect(f"答え手の絞り込み（ガードレール）「{text}」", G.check_input(text, period).allow_agents, agents)
+for _ in range(200):   # つらさが強い時に、LLMが むちこ を高く出しても、運動の提案には回らない
+    t = m_route = Mochiko(store=store, rng=random.Random(_), router=lambda u, h: '{"mochiko":0.1,"pen_sensei":0.1,"muchiko":0.8}').prepare_turn(
+        "P4", [3, 3, 3, 3, 3], "もう限界。体を動かす気力もない")
+    if t.agent != "mochiko":
+        failures.append(f"つらさが強い時の答え手: {t.agent}")
+        break
+
+# LLMのオーケストレーターが使えない時は、簡易版に切り替わる
+def bad_router(u, h):
+    raise RuntimeError("timeout")
+
+
+t = Mochiko(store=store, rng=random.Random(1), router=bad_router).prepare_turn("P4", [2, 2, 2, 2, 2], "ストレッチしようかな")
+expect("LLM失敗 → 簡易版", t.router_source, "keyword")
+t = Mochiko(store=store, rng=random.Random(1), router=lambda u, h: "判断できません").prepare_turn("P4", [2, 2, 2, 2, 2], "こんにちは")
+expect("LLMの出力が読めない → 簡易版", t.router_source, "keyword")
+t = Mochiko(store=store, rng=random.Random(1), router=lambda u, h: '{"mochiko":0,"pen_sensei":1,"muchiko":0}').prepare_turn("P4", [2, 2, 2, 2, 2], "授乳中に飲める薬は？")
+expect("LLMの出力を使う", (t.router_source, t.agent, t.prompt_file, t.max_chars), ("llm", "pen_sensei", "pensensei.md", 200))
+t = Mochiko(store=store, rng=random.Random(1), router=lambda u, h: '{"mochiko":0,"pen_sensei":0,"muchiko":1}').prepare_turn("P4", [2, 2, 2, 2, 2], "散歩したい")
+expect("むちこ", (t.agent, t.persona, t.prompt_file, t.max_chars), ("muchiko", None, "muchiko.md", 150))
+
 # ---- プロンプト ------------------------------------------------------------
-for no in range(1, 6):
-    text = render_prompt(f"mochiko-{no}.md", {"cpra_status": "S", "conversation_history": "H", "user_profile": "U"})
-    expect(f"mochiko-{no} の差し込み", "$prompt_session_attributes" in text, False)
+ALL_PROMPTS = [f"mochiko-{no}.md" for no in range(1, 6)] + ["muchiko.md", "pensensei.md"]
+for name in ALL_PROMPTS:
+    text = render_prompt(name, {"cpra_status": "S", "conversation_history": "H", "user_profile": "U"})
+    expect(f"{name} の差し込み", "$prompt_session_attributes" in text, False)
+    for must in ("【SOSのとき", "0120-279-338", "メモの使い方"):
+        expect(f"{name} に「{must}」", must in text, True)
+    for bad in ("5と答えた", "CPRA診断結果", "どこかに「3」"):
+        expect(f"{name} に「{bad}」がない", bad in text.replace("「3と答えたから」", ""), False)
+text = render_prompt("orchestrator.md", {"conversation_history": "H"})
+expect("orchestrator.md の差し込み", "$prompt_session_attributes" in text, False)
+expect("orchestrator.md に3人のキー", all(f'"{a}"' in text for a in O.AGENT_ORDER), True)
 
 # ---- 1ターンの流れ ---------------------------------------------------------
 m = Mochiko(store=store, rng=random.Random(1))
@@ -160,7 +211,8 @@ expect("次のターン: 明るいペルソナに回さない", (r.source, r.per
 
 t = m.prepare_turn("P5", [1, 1, 1, 1, 1], "熱が38度あるんだけど薬飲ませていい？")
 expect("追加の指示が cpra_status の末尾に入る", EXTRA_HEADING in t.prompt_session_attributes["cpra_status"], True)
-expect("体調の質問: 候補の絞り込み", t.persona in ("mirror", "info"), True)
+expect("体調の質問: 答え手は ぺん先生 か もちこ", t.agent in ("pen_sensei", "mochiko"), True)
+expect("体調の質問: もちこならペルソナを絞る", t.persona is None or t.persona in ("mirror", "info"), True)
 
 calls.clear()
 r = m.run_turn("P4", [1, 1, 1, 1, 1], "寝返りした！", generate=fake(["・すごい\n・えらい", "すごい！！寝返り記念日だね🎉"]))
@@ -168,6 +220,15 @@ expect("作り直し", (r.source, r.reply, calls[1][1] is not None), ("model_ret
 
 r = m.run_turn("P4", [1, 1, 1, 1, 1], "寝返りした！", generate=fake(["い" * 200, "あ" * 100 + "。" + "い" * 100]))
 expect("長すぎる返答を切る", (r.source, len(r.reply) <= 150), ("trimmed", True))
+
+mp = Mochiko(store=store, rng=random.Random(1), router=lambda u, h: '{"mochiko":0,"pen_sensei":1,"muchiko":0}')
+r = mp.run_turn("P4", [2, 2, 2, 2, 2], "授乳中に飲める薬は？", generate=fake(["あ" * 180]))
+expect("ぺん先生は200字まで", (r.agent, r.persona, r.source), ("pen_sensei", None, "model"))
+r = mp.run_turn("P4", [2, 2, 2, 2, 2], "授乳中に飲める薬は？", generate=fake(["あ" * 230, "あ" * 230]))
+expect("ぺん先生が200字を超えたら切る", (r.source, len(r.reply) <= 200), ("trimmed", True))
+r = mp.run_turn("P4", [2, 2, 2, 2, 2], "授乳中に飲める薬は？", generate=fake(["私はAIですので、診断の代わりにはなりませんが、一般的には主治医に確認するのが安心ですよ。"]))
+expect("ぺん先生の免責の一言は通る", r.source, "model")
+expect("ログに答え手の確率", set(r.log["agent_probabilities"]), set(O.AGENT_ORDER))
 
 r = m.run_turn("P4", [1, 1, 1, 1, 1], "寝返りした！", generate=fake(["診断結果によると", "http://x.example"]))
 expect("既定の一言", (r.source, r.reply), ("fallback", G.FALLBACK_REPLY))

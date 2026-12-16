@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
-"""ペルソナ決定モデル（オーケストレーター用）。
+"""オーケストレーター（二段構え）。
 
-5つのペルソナそれぞれに「効用」を計算し、softmax で出現確率に直す。
-確率がしきい値（既定10%）以上のペルソナだけを候補に残し、その中から確率に比例して1つ選ぶ。
+  1段目  誰が答えるか（もちこ / ぺん先生 / むちこ）
+         prompts/orchestrator.md のLLMが出した確率（JSON）を受け取り、しきい値（既定10%）以上を候補に残し、確率に比例して1人選ぶ。
+         LLMが使えない時やJSONが読めない時は、キーワードによる簡易版（keyword_router）を使う。
+  2段目  もちこが答える時だけ、5つのペルソナのどれで答えるか
+         5問の回答などから「効用」を計算し、softmax で出現確率に直す。しきい値以上を候補に残し、確率に比例して1つ選ぶ。
 
     効用 = 切片 + Σ(質問ごとの重み × 困りごとの程度) + 発話から読み取った合図 + 直前のペルソナへの加点
     確率 = softmax(効用 / 温度)
@@ -15,8 +18,13 @@
     d.persona         # 選ばれたペルソナ
     d.probabilities   # しきい値適用前の確率
     d.eligible        # しきい値適用後（候補だけで合計1）
+
+    r = choose_route(answers=[3, 1, 3, 3, 2], text="ストレッチしたいな", router_probs=keyword_router("ストレッチしたいな"))
+    r.agent           # "mochiko" / "pen_sensei" / "muchiko"
+    r.prompt_file     # 使うプロンプト
 """
 import itertools
+import json
 import math
 import random
 import re
@@ -155,14 +163,108 @@ def choose(answers: Sequence[int], text: Optional[str] = None, prev_persona: Opt
     """
     probs = probabilities(answers, text, prev_persona, extra, temperature)
     eligible = apply_threshold(probs, threshold, allow)
+    return Decision(sample(eligible, rng), probs, eligible, read_signals(text))
+
+
+def sample(eligible: Dict[str, float], rng: Optional[random.Random] = None) -> str:
+    """合計1の確率分布から1つ選ぶ。"""
     r = (rng or random).random()
-    acc, picked = 0.0, None
+    acc = 0.0
     for p, v in eligible.items():
         acc += v
         if r < acc:
-            picked = p
-            break
-    return Decision(picked or max(eligible, key=eligible.get), probs, eligible, read_signals(text))
+            return p
+    return max(eligible, key=eligible.get)
+
+
+# ---------------------------------------------------------------------------
+# 1段目: 誰が答えるか（もちこ / ぺん先生 / むちこ）
+# ---------------------------------------------------------------------------
+AGENTS = {
+    "mochiko": {"name": "もちこ", "file": None, "max_chars": 150,     # file は PERSONAS のうち、選ばれた1つ
+                "role": "共感・傾聴・雑談・励まし、公的な相談先や制度の案内"},
+    "pen_sensei": {"name": "ぺん先生", "file": "pensensei.md", "max_chars": 200,
+                   "role": "医学の知識の提供（論文検索）"},
+    "muchiko": {"name": "むちこ", "file": "muchiko.md", "max_chars": 150,
+                "role": "運動・ストレッチ・気分転換の提案"},
+}
+AGENT_ORDER = list(AGENTS)
+DEFAULT_AGENT = "mochiko"
+
+_EXERCISE = r"運動|ストレッチ|散歩|ウォーキング|体を動かし|身体を動かし|筋トレ|ヨガ|体操|肩こり|肩が凝|体が凝|体がなまっ|運動不足|骨盤(体操|底筋)|リフレッシュしたい|気分転換"
+_RESOURCE = (r"(どこ|誰|だれ)に(相談|頼|聞)|相談(できる|したら|先|窓口)|窓口|預け|一時保育|一時預かり|産後ケア|ファミサポ|ファミリーサポート|支援センター|ヘルパー|家事代行"
+             r"|制度|申請|児童館|保健センター|保健師")
+_KNOW = (r"って(何|なに)|とは[?？]|について(教えて|知りたい)|教えて|調べて|知りたい|なぜ|なんで|原因|普通なの|大丈夫なの|いつから|いつまで"
+         r"|(薬|熱|湿疹|予防接種|ワクチン|離乳食|授乳|母乳|ミルク|アレルギー|悪露|骨盤)")
+
+
+def parse_router_output(text: Optional[str]) -> Optional[Dict[str, float]]:
+    """prompts/orchestrator.md のLLMの出力（JSON）を、合計1の確率に直す。読めなければ None。"""
+    if not text:
+        return None
+    m = re.search(r"\{.*\}", text, re.S)     # コードブロックの印や前置きがあっても、最初の{...}だけを見る
+    if not m:
+        return None
+    try:
+        raw = json.loads(m.group(0))
+        probs = {a: float(raw[a]) for a in AGENT_ORDER}
+    except (ValueError, KeyError, TypeError):
+        return None
+    if any(not math.isfinite(v) or v < 0 for v in probs.values()):
+        return None
+    total = sum(probs.values())
+    return {a: v / total for a, v in probs.items()} if total > 0 else None
+
+
+def keyword_router(text: Optional[str]) -> Dict[str, float]:
+    """LLMが使えない時の簡易版。迷う時はもちこに寄せる。"""
+    t = text or ""
+    if re.search(_RESOURCE, t):                     # 相談先・制度・サービス探しは、もちこ（情報案内）の担当
+        return {"mochiko": 0.80, "pen_sensei": 0.15, "muchiko": 0.05}
+    if re.search(_EXERCISE, t):
+        return {"mochiko": 0.15, "pen_sensei": 0.10, "muchiko": 0.75}
+    if re.search(_KNOW, t):
+        return {"mochiko": 0.20, "pen_sensei": 0.75, "muchiko": 0.05}
+    return {"mochiko": 0.90, "pen_sensei": 0.05, "muchiko": 0.05}
+
+
+@dataclass
+class Route:
+    agent: str
+    agent_probabilities: Dict[str, float]       # しきい値適用前
+    agent_eligible: Dict[str, float]            # しきい値適用後（候補だけで合計1）
+    decision: Optional[Decision] = None         # もちこが答える時だけ。5つのペルソナの決定
+
+    @property
+    def persona(self) -> Optional[str]:
+        return self.decision.persona if self.decision else None
+
+    @property
+    def prompt_file(self) -> str:
+        return self.decision.prompt_file if self.decision else AGENTS[self.agent]["file"]
+
+    @property
+    def max_chars(self) -> int:
+        return AGENTS[self.agent]["max_chars"]
+
+
+def choose_route(answers: Sequence[int], text: Optional[str] = None, router_probs: Optional[Dict[str, float]] = None,
+                 prev_persona: Optional[str] = None, allow_agents: Optional[Iterable[str]] = None,
+                 allow_personas: Optional[Iterable[str]] = None, threshold: float = THRESHOLD,
+                 rng: Optional[random.Random] = None) -> Route:
+    """1ターンの経路を決める。
+
+    router_probs:  1段目の確率。None なら keyword_router(text)。
+    allow_agents:  ガードレールが答え手を絞る時に渡す（例: つらさが強い時は もちこ だけ）。
+    allow_personas: もちこの中のペルソナを絞る時に渡す。
+    """
+    probs = router_probs or keyword_router(text)
+    eligible = apply_threshold(probs, threshold, allow_agents)
+    agent = sample(eligible, rng)
+    decision = None
+    if agent == "mochiko":
+        decision = choose(answers, text, prev_persona, allow_personas, threshold=threshold, rng=rng)
+    return Route(agent, probs, eligible, decision)
 
 
 # ---------------------------------------------------------------------------

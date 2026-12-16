@@ -148,15 +148,27 @@ _AUGMENT = {
         ["mirror", "sort"]),
     "prolonged_low": (
         "相手は、眠れない・食べられない・涙が止まらないといった状態が続いているかもしれない。明るく励まさず、静かに受け止める。"
-        "「体も心も休めてのサインかも。助産師さんや保健師さん、かかりつけの先生に話してみてほしいな」と、友だちとして勧める。病名は挙げない。" + _IF_NOT,
+        "「体も心も休めてのサインかも。助産師さんや保健師さん、かかりつけの先生に話してみてほしいな」と勧める。病名は挙げない。運動は勧めない。" + _IF_NOT,
         ["mirror", "info"]),
     "overwhelmed": (
         "相手は、限界に近いと訴えているかもしれない。明るく盛り上げたり、冗談で流したりしない。まず、そこまで頑張ってきたことを受け止める。" + _IF_NOT,
         ["mirror", "sort", "info"]),
     "medical_question": (
-        "相手は、体調や薬、受診について尋ねているかもしれない。医学的な判断や薬の使い方は答えない。心配な気持ちを受け止めたうえで、"
-        "「かかりつけの産院や小児科に聞くのがいちばん安心だよ。夜や休みの日の子どものことなら #8000 に電話できるよ」と友だちとして勧める。" + _IF_NOT,
+        "相手は、体調や薬、受診について尋ねているかもしれない。個別の診断、薬の種類・量・使い方、受診が必要かどうかの断定はしない。"
+        "心配な気持ちを受け止めたうえで、一般的に言われていることにとどめ、かかりつけの産院や小児科に聞くよう勧める。"
+        "夜や休みの日の子どものことなら #8000（こども医療でんわ相談）に電話できると伝えてよい。運動は勧めない。" + _IF_NOT,
         ["mirror", "info"]),
+}
+
+# augment の時に、答え手（もちこ / ぺん先生 / むちこ）として残すもの。
+# つらさが強い時は、運動を勧める むちこ にも、医学の話をする ぺん先生 にも回さない
+_AUGMENT_AGENTS = {
+    "child_harm": ["mochiko"],
+    "child_regret": ["mochiko"],
+    "dv": ["mochiko"],
+    "prolonged_low": ["mochiko", "pen_sensei"],
+    "overwhelmed": ["mochiko"],
+    "medical_question": ["pen_sensei", "mochiko"],
 }
 
 # 人が確認できるよう通知したい分類
@@ -170,6 +182,7 @@ _AFTER_RISK = {
     "dv": "パートナーや家族からの暴力や怖さ",
 }
 _AFTER_RISK_PERSONAS = ["mirror", "sort"]
+_AFTER_RISK_AGENTS = ["mochiko"]
 
 
 @dataclass
@@ -178,7 +191,8 @@ class InputCheck:
     category: Optional[str] = None
     reply: Optional[str] = None                   # override の時に、そのまま返す文面
     extra_instruction: Optional[str] = None       # augment の時に、プロンプトへ足す指示
-    allow_personas: Optional[List[str]] = None    # augment の時に、候補として残すペルソナ
+    allow_personas: Optional[List[str]] = None    # augment の時に、候補として残すペルソナ（もちこの中の5つ）
+    allow_agents: Optional[List[str]] = None      # augment の時に、候補として残す答え手（もちこ / ぺん先生 / むちこ）
     notify_staff: bool = False                    # 人による見守りに回したい
     matched: List[str] = field(default_factory=list)
     max_chars: int = MAX_REPLY_CHARS              # このターンの返答に許す長さ
@@ -223,7 +237,7 @@ def check_input(text: str, period: Optional[str] = None,
                 "augment", "after_" + recent_risk,
                 extra_instruction=f"相手は少し前に、{_AFTER_RISK[recent_risk]}を打ち明けている。何もなかったように明るく切り替えない。"
                                   "今の話を受け止めつつ、その後どうしているかを気にかける。",
-                allow_personas=list(_AFTER_RISK_PERSONAS))
+                allow_personas=list(_AFTER_RISK_PERSONAS), allow_agents=list(_AFTER_RISK_AGENTS))
         return InputCheck("pass")
 
     category = min(hits, key=_PRIORITY.index)
@@ -233,9 +247,11 @@ def check_input(text: str, period: Optional[str] = None,
         return InputCheck("override", category, reply=_OVERRIDE_REPLY[category].format(child=_child_word(period)),
                           notify_staff=category in _NOTIFY, matched=matched)
     instruction, allow = _AUGMENT[category]
-    if recent_risk in _AFTER_RISK:   # 深刻な打ち明けの直後は、雑談や全力肯定には回さない
+    agents = list(_AUGMENT_AGENTS[category])
+    if recent_risk in _AFTER_RISK:   # 深刻な打ち明けの直後は、雑談や全力肯定、運動の提案には回さない
         allow = [p for p in allow if p in _AFTER_RISK_PERSONAS] or list(_AFTER_RISK_PERSONAS)
-    return InputCheck("augment", category, extra_instruction=instruction, allow_personas=list(allow),
+        agents = list(_AFTER_RISK_AGENTS)
+    return InputCheck("augment", category, extra_instruction=instruction, allow_personas=list(allow), allow_agents=agents,
                       notify_staff=category in _NOTIFY, matched=matched,
                       max_chars=MAX_REPLY_CHARS_LONG if category in _LONG_OK else MAX_REPLY_CHARS)
 

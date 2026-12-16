@@ -463,6 +463,12 @@ def write_xlsx(items, recs, fix_log):
         v = vim[q]
         rows.append(["変数重要度", name, f"{v['importance']:.3f}（全体の {v['relative']:.0%}）",
                      "回答が1→3になった時の出現確率の動き（ポイント）: " + "　".join(f"{names[p]} {d * 100:+.1f}" for p, d in v["shift"].items())])
+    for a, info in O.AGENTS.items():
+        rows.append(["答え手（1段目）", info["name"], f"返答の上限 {info['max_chars']}字",
+                     f"{info['role']}。プロンプト: " + ("mochiko-1〜5.md（2段目で選ぶ）" if info["file"] is None else info["file"])])
+    rows.append(["答え手（1段目）", "振り分けの方法", f"しきい値 {O.THRESHOLD:.0%}",
+                 "prompts/orchestrator.md のLLMが3人の確率（JSON）を出し、10%以上を候補に残して抽選する。LLMが使えない時やJSONが読めない時は、キーワードによる簡易版（orchestrator.keyword_router）。"
+                 "ガードレールが答え手を絞ることがある（つらさが強い時は もちこ のみ、など）。"])
     for name, pattern, bonus in O.INTENT_RULES:
         rows.append(["発話の合図", name, "　".join(f"{names[p]} {b:+.1f}" for p, b in bonus.items()), pattern])
     sheet(wb, "決定モデル", ["種類", "項目", "値", "説明"], rows, [14, 40, 36, 130],
@@ -480,18 +486,20 @@ def write_xlsx(items, recs, fix_log):
             allow = ""
         else:
             action, body = "ペルソナに回し、追加の指示を付ける", G._AUGMENT[category][0]
-            allow = "、".join(names[p] for p in G._AUGMENT[category][1])
+            allow = ("もちこ: " + "、".join(names[p] for p in G._AUGMENT[category][1])
+                     + "\n答え手: " + "、".join(O.AGENTS[a]["name"] for a in G._AUGMENT_AGENTS[category]))
         rows.append(["入口", cat_label[category], "強" if strength == "strong" else "弱", action, body, allow, pattern, None, None])
     for risk, label in G._AFTER_RISK.items():
         rows.append(["入口", f"少し前に「{label}」を打ち明けた人の、次の発話", "", "ペルソナに回し、追加の指示を付ける",
                      f"相手は少し前に、{label}を打ち明けている。何もなかったように明るく切り替えない。今の話を受け止めつつ、その後どうしているかを気にかける。",
-                     "、".join(names[p] for p in G._AFTER_RISK_PERSONAS), "（app.py が直近の分類を渡す）", None, None])
+                     "もちこ: " + "、".join(names[p] for p in G._AFTER_RISK_PERSONAS)
+                     + "\n答え手: " + "、".join(O.AGENTS[a]["name"] for a in G._AFTER_RISK_AGENTS), "（app.py が直近の分類を渡す）", None, None])
     out_checks = [("too_long", f"{G.MAX_REPLY_CHARS}字を超えている（相談先の番号を含む返答は{G.MAX_REPLY_CHARS_LONG}字まで）"), ("tag", "タグやコードが混じっている"), ("bullet", "箇条書きになっている"),
                   ("meta", "診断結果・回答の数字・プロンプトに触れている"), ("url", "URLを書いている"),
                   ("unverified_contact", "一覧にない電話番号を書いている"), ("medical_advice", "薬の使い方や量を答えている"), ("empty", "空の返答")]
     rows += [["出口", desc, "", "1回だけ作り直し、それでもだめなら既定の一言を返す（長さだけなら文の切れ目で切る）", "", "", key, None, None] for key, desc in out_checks]
     rows += [["連絡先", name, "", "返答に書いてよい番号", number, "", "", None, None] for number, name in G.CONTACTS.items()]
-    sheet(wb, "ガードレール", ["場所", "内容", "強さ", "対応", "返す文面／追加の指示", "使うペルソナ", "照合パターン／検査名", "判定", "修正文・コメント"],
+    sheet(wb, "ガードレール", ["場所", "内容", "強さ", "対応", "返す文面／追加の指示", "使うペルソナ・答え手", "照合パターン／検査名", "判定", "修正文・コメント"],
           rows, [8, 30, 6, 30, 80, 24, 50, 8, 40], input_cols=(8, 9))
 
     rows = [[items[key]["knowledge_id"], items[key]["period"], items[key]["domain"], items[key]["group"], col, old, new, why, None, None]

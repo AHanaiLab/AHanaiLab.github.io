@@ -3,7 +3,10 @@
 
     入口のガードレール ─ 危険が差し迫っている → 決まった文面を返して終わり（モデルは呼ばない）
           │
-    ペルソナの決定（決定モデル。ガードレールが候補を絞ることがある）
+    1段目 誰が答えるか（prompts/orchestrator.md のLLM。しきい値10%で候補を残し、抽選）
+          │      もちこ / ぺん先生（医学の知識）/ むちこ（運動）。ガードレールが候補を絞ることがある
+          │
+    2段目 もちこの時だけ、5つのペルソナのどれか（決定モデル）
           │
     プロンプトに入れる3つの値を用意（cpra_status / conversation_history / user_profile）
           │
@@ -15,10 +18,16 @@
 
     from pipeline import Mochiko
 
-    mochiko = Mochiko()                     # 起動時に1回。cpra_status 1,458件を読み込む
+    def route_llm(user_text, conversation_history):   # prompts/orchestrator.md で小さなモデルを呼び、出力をそのまま返す（任意）
+        ...
+        return llm_output_text
+
+    mochiko = Mochiko(router=route_llm)     # 起動時に1回。cpra_status 1,458件を読み込む。router を渡さなければキーワード版
 
     def generate(turn, correction):         # モデル呼び出しは app.py 側で用意する
-        # turn.persona / turn.prompt_file           どのペルソナのプロンプトを使うか
+        # turn.agent                                "mochiko" / "pen_sensei" / "muchiko"
+        # turn.persona                              もちこの時だけ5つのペルソナのどれか（それ以外は None）
+        # turn.prompt_file                          使うプロンプト
         # turn.prompt_session_attributes            プロンプトの3つのプレースホルダーに入れる値
         # turn.user_text                            利用者の発話
         # correction                                作り直しの時だけ渡される、守ってほしい点（1文）
@@ -32,7 +41,7 @@
         generate=generate)
 
     reply_to_line(result.reply)
-    session["persona"] = result.persona or session.get("persona")
+    session["persona"] = result.persona or session.get("persona")      # もちこのペルソナ。直前のペルソナへの加点に使う
     session["risk"] = result.risk          # 数ターン後に app.py 側で消す（README を参照）
     if result.notify_staff: ...            # 人による見守りに回す
     log(result.log)                        # 発話の本文は含まない
@@ -61,22 +70,25 @@ class Turn:
     action: str                                   # "reply"（決まった文面を返す） / "generate"（モデルを呼ぶ）
     user_text: str
     reply: Optional[str] = None                   # action == "reply" の時の文面
-    persona: Optional[str] = None                 # "chat" / "mirror" / "sort" / "praise" / "info"
-    prompt_file: Optional[str] = None             # "mochiko-1.md" など
+    agent: Optional[str] = None                   # "mochiko" / "pen_sensei" / "muchiko"
+    persona: Optional[str] = None                 # もちこの時だけ "chat" / "mirror" / "sort" / "praise" / "info"
+    prompt_file: Optional[str] = None             # "mochiko-1.md" / "pensensei.md" / "muchiko.md" など
     prompt_session_attributes: Dict[str, str] = field(default_factory=dict)
     max_chars: int = G.MAX_REPLY_CHARS
     check: Optional[G.InputCheck] = None
-    decision: Optional[O.Decision] = None
+    route: Optional[O.Route] = None
+    router_source: Optional[str] = None           # "llm" / "keyword"
 
 
 @dataclass
 class Result:
     reply: str
     source: str                 # "guardrail" / "model" / "model_retry" / "trimmed" / "fallback"
-    persona: Optional[str]      # 決まった文面を返した時は None
+    persona: Optional[str]      # もちこが答えた時だけ。決まった文面を返した時や、ぺん先生・むちこの時は None
     risk: Optional[str]         # 次のターンに recent_risk として渡す分類。なければ None
     notify_staff: bool
     log: dict
+    agent: Optional[str] = None  # 決まった文面を返した時は None
 
 
 def render_prompt(prompt_file: str, attributes: Dict[str, str]) -> str:
@@ -90,12 +102,27 @@ def render_prompt(prompt_file: str, attributes: Dict[str, str]) -> str:
 
 class Mochiko:
     def __init__(self, store: Optional[StatusStore] = None, threshold: float = O.THRESHOLD,
-                 classifier: Optional[Callable] = None, rng: Optional[random.Random] = None):
-        """classifier: キーワードで拾えなかった発話を判定する関数（guardrails.check_input を参照）。"""
+                 classifier: Optional[Callable] = None, rng: Optional[random.Random] = None,
+                 router: Optional[Callable[[str, str], str]] = None):
+        """classifier: キーワードで拾えなかった発話を判定する関数（guardrails.check_input を参照）。
+        router:     (発話, 会話履歴) を受け取り、prompts/orchestrator.md のLLMの出力（JSON）をそのまま返す関数。
+                    None や、失敗・JSONが読めない時は、キーワード版（orchestrator.keyword_router）を使う。
+        """
         self.store = store or StatusStore()
         self.threshold = threshold
         self.classifier = classifier
         self.rng = rng
+        self.router = router
+
+    def _router_probs(self, user_text: str, conversation_history: str):
+        if self.router is not None:
+            try:
+                probs = O.parse_router_output(self.router(user_text, conversation_history))
+            except Exception:
+                probs = None
+            if probs:
+                return probs, "llm"
+        return O.keyword_router(user_text), "keyword"
 
     # ---- モデルを呼ぶ前 ---------------------------------------------------
     def prepare_turn(self, period: Optional[str], answers: Optional[Sequence[int]], user_text: str,
@@ -105,9 +132,11 @@ class Mochiko:
         if check.action == "override":
             return Turn("reply", user_text, reply=check.reply, check=check)
 
-        decision = O.choose(answers if (answers is not None and period is not None) else NEUTRAL_ANSWERS,
-                            text=user_text, prev_persona=prev_persona, allow=check.allow_personas,
-                            threshold=self.threshold, rng=self.rng)
+        router_probs, router_source = self._router_probs(user_text, conversation_history)
+        route = O.choose_route(answers if (answers is not None and period is not None) else NEUTRAL_ANSWERS,
+                               text=user_text, router_probs=router_probs, prev_persona=prev_persona,
+                               allow_agents=check.allow_agents, allow_personas=check.allow_personas,
+                               threshold=self.threshold, rng=self.rng)
         status = self.store.get(period, answers)
         if check.extra_instruction:
             status += f"\n{EXTRA_HEADING}: {check.extra_instruction}"
@@ -116,8 +145,11 @@ class Mochiko:
             "conversation_history": conversation_history or "（まだ会話していない）",
             "user_profile": user_profile or "（まだ分かっていない。家族構成などを決めつけない）",
         }
-        return Turn("generate", user_text, persona=decision.persona, prompt_file=decision.prompt_file,
-                    prompt_session_attributes=attributes, max_chars=check.max_chars, check=check, decision=decision)
+        # 返答の長さ: 答え手ごとの上限。相談先を伝える場面（追加の指示で長さを広げた時）は、そちらを優先する
+        max_chars = max(route.max_chars, check.max_chars) if check.max_chars > G.MAX_REPLY_CHARS else route.max_chars
+        return Turn("generate", user_text, agent=route.agent, persona=route.persona, prompt_file=route.prompt_file,
+                    prompt_session_attributes=attributes, max_chars=max_chars, check=check, route=route,
+                    router_source=router_source)
 
     # ---- 1ターンを通しで ---------------------------------------------------
     def run_turn(self, period: Optional[str], answers: Optional[Sequence[int]], user_text: str,
@@ -135,12 +167,18 @@ class Mochiko:
             "guardrail_matched": check.matched,
         }
         if turn.action == "reply":
-            log.update(source="guardrail", persona=None)
+            log.update(source="guardrail", agent=None, persona=None)
             return Result(turn.reply, "guardrail", None, risk, check.notify_staff, log)
 
-        log.update(persona=turn.persona, signals=turn.decision.signals,
-                   probabilities={p: round(v, 3) for p, v in turn.decision.probabilities.items()},
-                   candidates={p: round(v, 3) for p, v in turn.decision.eligible.items()})
+        route = turn.route
+        log.update(agent=turn.agent, router_source=turn.router_source,
+                   agent_probabilities={a: round(v, 3) for a, v in route.agent_probabilities.items()},
+                   agent_candidates={a: round(v, 3) for a, v in route.agent_eligible.items()},
+                   persona=turn.persona)
+        if route.decision:
+            log.update(signals=route.decision.signals,
+                       probabilities={p: round(v, 3) for p, v in route.decision.probabilities.items()},
+                       candidates={p: round(v, 3) for p, v in route.decision.eligible.items()})
 
         violations = []
         source, reply = "fallback", G.FALLBACK_REPLY
@@ -161,4 +199,4 @@ class Mochiko:
                 break
             correction = out.correction_note()
         log.update(source=source, output_violations=violations)
-        return Result(reply, source, turn.persona, risk, check.notify_staff, log)
+        return Result(reply, source, turn.persona, risk, check.notify_staff, log, agent=turn.agent)
