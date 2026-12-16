@@ -5,8 +5,10 @@ import math
 import copy
 import urllib.parse
 import boto3
+from botocore.config import Config
 import re
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime as dt
 import datetime
 from json import JSONDecodeError
@@ -64,11 +66,19 @@ ORCHESTRATOR_AGENT_ALIAS_ID = os.environ.get('ORCHESTRATOR_AGENT_ALIAS_ID')
 # 現在のキャラ以外で、Orchestrator の確率がこれ以上の人がいれば、いちばん高い1人が割り込む（既定10%）
 INTERRUPT_THRESHOLD = float(os.environ.get('INTERRUPT_THRESHOLD', persona_decision.INTERRUPT_THRESHOLD))
 # 1 のとき、もちこの sub_persona が default なら、5つのペルソナを決定モデルで選ぶ。0 で従来どおり
-AUTO_SUB_PERSONA = os.environ.get('AUTO_SUB_PERSONA', '1') == '1'
+AUTO_SUB_PERSONA = os.environ.get('AUTO_SUB_PERSONA', '0') == '1'
 # 深刻な打ち明け（消えたい・子どもに手が出そう・暴力）の後、何時間は明るいキャラに切り替えないか
 RISK_CARRY_HOURS = float(os.environ.get('RISK_CARRY_HOURS', '6'))
 # 設定した時だけ、深刻な打ち明けを SNS で知らせる（本文は送らず、分類と userId のみ）
 ALERT_SNS_TOPIC_ARN = os.environ.get('ALERT_SNS_TOPIC_ARN')
+# --- 応答時間（LINE のタイムアウトに直結するので、短く保つための設定）---
+# 出口チェックで引っかかった時の作り直し（モデルをもう1回呼ぶので応答時間が倍近くになる）。既定はオフ
+OUTPUT_RETRY = os.environ.get('OUTPUT_RETRY', '0') == '1'
+# 現在のペルソナの返信と Orchestrator を同時に呼ぶ（1 = 同時）。既定はオン
+PARALLEL_CALLS = os.environ.get('PARALLEL_CALLS', '1') == '1'
+# Bedrock Agent への接続・読み取りのタイムアウト（秒）と再試行なし
+BEDROCK_READ_TIMEOUT = int(os.environ.get('BEDROCK_READ_TIMEOUT', '20'))
+BEDROCK_CONNECT_TIMEOUT = int(os.environ.get('BEDROCK_CONNECT_TIMEOUT', '3'))
 
 REGION_NAME = os.environ.get("AWS_REGION", "ap-northeast-1")
 TABLE_NAME = os.environ['DDB_TABLE_NAME']
@@ -167,13 +177,17 @@ FLEX_BUBBLE_TEMPLATE = {
 # ==========================================
 # AWS クライアント初期化
 # ==========================================
+_POOL = ThreadPoolExecutor(max_workers=2)
 bedrock_agent_runtime_client = None
 bedrock_runtime_client = None
 dynamodb = None
 DDB_TABLE = None
 
 try:
-    bedrock_agent_runtime_client = boto3.client('bedrock-agent-runtime', region_name=REGION_NAME)
+    bedrock_agent_runtime_client = boto3.client(
+        'bedrock-agent-runtime', region_name=REGION_NAME,
+        config=Config(connect_timeout=BEDROCK_CONNECT_TIMEOUT, read_timeout=BEDROCK_READ_TIMEOUT,
+                      retries={'max_attempts': 1}))
     bedrock_runtime_client = boto3.client('bedrock-runtime', region_name=REGION_NAME)
     dynamodb = boto3.resource('dynamodb', region_name=REGION_NAME)
     DDB_TABLE = dynamodb.Table(TABLE_NAME)
@@ -392,14 +406,18 @@ def invoke_agent(agent_id, agent_alias_id, session_id, text, target_persona="def
         return ERROR_MESSAGES.get(target_persona, ERROR_MESSAGES["default"]), True
 
 
+# 直し方が決まっていて、モデルを呼び直さなくてよい違反
+_SOFT_VIOLATIONS = {"tag", "too_long", "bullet"}
+
+
 def guarded_invoke(agent_id, agent_alias_id, session_id, text, target_persona="default",
                    session_attributes=None, line_id=None, max_chars=None):
     """
     invoke_agent に、出口のガードレールを付けたもの。引数と戻り値は invoke_agent と同じ（reply_text, is_error）。
 
-    返答が長すぎる・箇条書き・診断結果への言及・一覧にない電話番号・薬の使い方・医師の名乗り、のどれかなら、
-    指示を足して1回だけ作り直す。それでもだめなら、長いだけなら文の切れ目で切り、そうでなければキャラごとの一言を返す
-    （一言は is_error=True で返し、会話履歴や要約に混ぜない）。
+    長さ・タグ・箇条書きは、その場で直す（モデルは呼ばない）。
+    一覧にない電話番号・URL・薬の使い方・医師の名乗りは、キャラごとの一言を返す（is_error=True で返し、会話履歴や要約に混ぜない）。
+    OUTPUT_RETRY=1 の時だけ、指示を足してもう1回作り直す（応答時間が倍近くになる）。
     """
     reply, is_error = invoke_agent(agent_id, agent_alias_id, session_id, text,
                                    target_persona=target_persona, session_attributes=session_attributes)
@@ -411,20 +429,27 @@ def guarded_invoke(agent_id, agent_alias_id, session_id, text, target_persona="d
     if out.ok:
         return out.text, False
 
+    # 作り直さずに直せるもの（タグ・長さ・箇条書き）は、その場で直す。モデルは呼ばない
+    hard = [v for v in out.violations if v not in _SOFT_VIOLATIONS]
     if line_id:
-        save_action_log(line_id, "GuardrailOutput", {"persona": target_persona, "violations": out.violations, "retry": True})
-    retry_attrs = dict(session_attributes or {})
-    retry_attrs['cpra_status'] = guardrails.add_instruction(retry_attrs.get('cpra_status', ''), out.correction_note())
-    reply2, is_error2 = invoke_agent(agent_id, agent_alias_id, session_id, text,
-                                     target_persona=target_persona, session_attributes=retry_attrs)
-    if not is_error2:
-        out2 = guardrails.check_output(reply2, limit)
-        if out2.ok:
-            return out2.text, False
-        if out2.violations == ["too_long"]:
-            return guardrails.trim_to_limit(out2.text, limit), False
-        if line_id:
-            save_action_log(line_id, "GuardrailOutput", {"persona": target_persona, "violations": out2.violations, "retry": False})
+        save_action_log(line_id, "GuardrailOutput", {"persona": target_persona, "violations": out.violations, "retry": bool(hard and OUTPUT_RETRY)})
+    if not hard:
+        return guardrails.trim_to_limit(out.text, limit), False
+
+    # 相談先の番号・URL・薬の使い方・医師の名乗りなどは、直さず作り直すか、キャラごとの一言にする
+    if OUTPUT_RETRY:
+        retry_attrs = dict(session_attributes or {})
+        retry_attrs['cpra_status'] = guardrails.add_instruction(retry_attrs.get('cpra_status', ''), out.correction_note())
+        reply2, is_error2 = invoke_agent(agent_id, agent_alias_id, session_id, text,
+                                         target_persona=target_persona, session_attributes=retry_attrs)
+        if not is_error2:
+            out2 = guardrails.check_output(reply2, limit)
+            if out2.ok:
+                return out2.text, False
+            if all(v in _SOFT_VIOLATIONS for v in out2.violations):
+                return guardrails.trim_to_limit(out2.text, limit), False
+            if line_id:
+                save_action_log(line_id, "GuardrailOutput", {"persona": target_persona, "violations": out2.violations, "retry": False})
     return guardrails.FALLBACK_BY_AGENT.get(target_persona, guardrails.FALLBACK_REPLY), True
 
 
@@ -790,6 +815,19 @@ def on_message(line_event):
     }
     session_attributes.update(memory_attrs)
 
+    # 現在のペルソナの返信は Orchestrator の結果に左右されないので、同時に呼んで待ち時間を縮める
+    curr_agent_id, curr_alias_id = get_agent_ids(current_parent, current_sub_used)
+    _curr_args = dict(
+        target_persona=current_parent, session_attributes=session_attributes,
+        line_id=line_id, max_chars=reply_limit(current_parent, guard))
+    current_future = (_POOL.submit(guarded_invoke, curr_agent_id, curr_alias_id, session_id, message, **_curr_args)
+                      if PARALLEL_CALLS else None)
+
+    def get_current_reply():
+        if current_future is not None:
+            return current_future.result()
+        return guarded_invoke(curr_agent_id, curr_alias_id, session_id, message, **_curr_args)
+
     # Orchestrator実行 (agent_id と alias_id の両方を渡す)
     orch_resp, orch_is_error = invoke_agent(
         ORCHESTRATOR_AGENT_ID,
@@ -848,17 +886,8 @@ def on_message(line_event):
         })
 
         # フォールバック: 現在ペルソナで1回だけ応答し、返信までここで完結させて return
-        curr_agent_id, curr_alias_id = get_agent_ids(current_parent, current_sub_used)
-        reply_text, fallback_is_error = guarded_invoke(
-            curr_agent_id,
-            curr_alias_id,
-            session_id,
-            message,
-            target_persona=current_parent,
-            session_attributes=session_attributes,
-            line_id=line_id,
-            max_chars=reply_limit(current_parent, guard)
-        )
+        # （同時に呼んである返信をそのまま使う）
+        reply_text, fallback_is_error = get_current_reply()
 
         save_action_log(line_id, "ReplyFallbackPersona", {
             "parent": current_parent,
@@ -900,17 +929,7 @@ def on_message(line_event):
     messages_to_send = []
 
     # 現在のペルソナでの応答 (Agent ID, Alias ID, session_attributesを渡す)
-    curr_agent_id, curr_alias_id = get_agent_ids(current_parent, current_sub_used)
-    current_reply_text, current_is_error = guarded_invoke(
-        curr_agent_id,
-        curr_alias_id,
-        session_id,
-        message,
-        target_persona=current_parent,
-        session_attributes=session_attributes,
-        line_id=line_id,
-        max_chars=reply_limit(current_parent, guard)
-    )
+    current_reply_text, current_is_error = get_current_reply()
 
     # ログ保存: 現在のペルソナの応答
     save_action_log(line_id, "ReplyCurrentPersona", {

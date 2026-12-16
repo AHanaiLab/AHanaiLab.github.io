@@ -287,6 +287,10 @@ def _stub_modules():
     boto3.client = lambda name, **k: FakeBedrock() if name == "bedrock-agent-runtime" else SimpleNamespace(publish=lambda **kw: AGENT_CALLS.append(("sns", kw)))
     boto3.resource = lambda *a, **k: SimpleNamespace(Table=lambda n: FakeTable())
     sys.modules["boto3"] = boto3
+    botocore = types.ModuleType("botocore"); bcc = types.ModuleType("botocore.config")
+    bcc.Config = lambda **k: SimpleNamespace(**k)
+    botocore.config = bcc
+    sys.modules["botocore"] = botocore; sys.modules["botocore.config"] = bcc
 
     const = types.ModuleType("const")
     const.ReplyMessage = SimpleNamespace(DEFAULT_ERROR_MESSAGE="error")
@@ -316,6 +320,8 @@ STATE = [SimpleNamespace(needs_answers=False, answers=[3, 1, 3, 3, 2])]
 _stub_modules()
 sys.path.insert(0, SRC)
 import app  # noqa: E402
+APP_DEFAULTS = (app.AUTO_SUB_PERSONA, app.OUTPUT_RETRY, app.PARALLEL_CALLS)
+app.AUTO_SUB_PERSONA = True                          # 自動選択のテストのため。既定はオフ（下で確認）
 
 for kw, (_, _, msg) in app.FIXED_KEYWORD_ACTIONS.items():
     expect(f"固定メッセージに医師の名乗りがない「{kw}」", "医" in msg, False)
@@ -442,33 +448,52 @@ AGENT_REPLY["orch"] = ORCH(0.1, 0.1, 0.8)
 say("もう限界。体を動かす気力もない")
 expect("限界: むちこには回らない", (len(texts()), agents_called()[0] in SUB_AGENTS), (1, True))
 
-# --- 出口 ---
+# --- 出口（応答時間のため、既定では作り直さない）---
 reset()
 AGENT_REPLY["orch"] = ORCH(0.95, 0.03, 0.02)
 for a in SUB_AGENTS:
-    AGENT_REPLY[a] = lambda t, attrs, n: "・すごい\n・えらい" if n == 0 else "すごい！！寝返り記念日だね"
+    AGENT_REPLY[a] = "・すごい\n・えらい"
 say("寝返りした！")
-expect("出口: 作り直す", (texts(), len(agents_called())), (["すごい！！寝返り記念日だね"], 2))
-expect("出口: 作り直しの指示が入る", "箇条書き" in AGENT_CALLS[-1][2]["cpra_status"], True)
+expect("出口: 箇条書きは作り直さない（モデルは1回）", (len(texts()), len(agents_called())), (1, 1))
 expect("出口: ログ", logs("GuardrailOutput")[0]["violations"], ["bullet"])
 reset()
 AGENT_REPLY["orch"] = ORCH(0.95, 0.03, 0.02)
 for a in SUB_AGENTS:
     AGENT_REPLY[a] = "診断結果によると、元気そうだね"
 say("寝返りした！")
-expect("出口: だめなら一言", texts(), [G.FALLBACK_BY_AGENT["mochiko"]])
+expect("出口: だめなら一言（作り直さない）", (texts(), len(agents_called())), ([G.FALLBACK_BY_AGENT["mochiko"]], 1))
 expect("出口: 一言は記憶に残さない", MEMORY_SAVES, [])
+app.OUTPUT_RETRY = True                              # OUTPUT_RETRY=1 の時だけ作り直す
+reset()
+AGENT_REPLY["orch"] = ORCH(0.95, 0.03, 0.02)
+for a in SUB_AGENTS:
+    AGENT_REPLY[a] = lambda t, attrs, n: "診断結果によると、元気そうだね" if n == 0 else "すごい！！寝返り記念日だね"
+say("寝返りした！")
+expect("出口(作り直しあり): 作り直す", (texts(), len(agents_called())), (["すごい！！寝返り記念日だね"], 2))
+expect("出口(作り直しあり): 指示が入る", "診断結果" in AGENT_CALLS[-1][2]["cpra_status"], True)
+reset()
+AGENT_REPLY["orch"] = ORCH(0.95, 0.03, 0.02)
+for a in SUB_AGENTS:
+    AGENT_REPLY[a] = "診断結果によると、元気そうだね"
+say("寝返りした！")
+expect("出口(作り直しあり): それでもだめなら一言", (texts(), len(agents_called())), ([G.FALLBACK_BY_AGENT["mochiko"]], 2))
+reset(parent="pen_sensei")
+AGENT_REPLY["orch"] = ORCH(0.05, 0.9, 0.05)
+AGENT_REPLY["pen"] = lambda t, attrs, n: "私は医師ですので大丈夫ですよ" if n == 0 else "私はAIですので診断の代わりにはなりませんが、かかりつけの先生に聞くと安心ですよ。"
+say("授乳中に飲める薬は？")
+expect("出口(作り直しあり): 医師と名乗ったら作り直す", (len(agents_called()), "医師" in texts()[0], logs("GuardrailOutput")[0]["violations"]), (2, False, ["doctor_claim"]))
+app.OUTPUT_RETRY = False
+reset(parent="pen_sensei")
+AGENT_REPLY["orch"] = ORCH(0.05, 0.9, 0.05)
+AGENT_REPLY["pen"] = "私は医師ですので大丈夫ですよ"
+say("授乳中に飲める薬は？")
+expect("出口: 医師と名乗ったら一言にする（作り直さない）", (len(agents_called()), "医師" in texts()[0]), (1, False))
 reset()
 AGENT_REPLY["orch"] = ORCH(0.95, 0.03, 0.02)
 for a in SUB_AGENTS:
     AGENT_REPLY[a] = lambda t, attrs, n: "あ" * 160 + "。" + "い" * 50
 say("寝返りした！")
 expect("出口: 長すぎる返答を切る", len(texts()[0]) <= 150, True)
-reset(parent="pen_sensei")
-AGENT_REPLY["orch"] = ORCH(0.05, 0.9, 0.05)
-AGENT_REPLY["pen"] = lambda t, attrs, n: "私は医師ですので大丈夫ですよ" if n == 0 else "私はAIですので診断の代わりにはなりませんが、かかりつけの先生に聞くと安心ですよ。"
-say("授乳中に飲める薬は？")
-expect("出口: 医師と名乗ったら作り直す", (len(agents_called()), "医師" in texts()[0], logs("GuardrailOutput")[0]["violations"]), (2, False, ["doctor_claim"]))
 reset(parent="pen_sensei")
 AGENT_REPLY["orch"] = ORCH(0.05, 0.9, 0.05)
 AGENT_REPLY["pen"] = "あ" * 190
@@ -503,6 +528,19 @@ AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("こんにちは")
 expect("AUTO_SUB_PERSONA=0: 従来どおり default", agents_called(), ["m-default"])
 app.AUTO_SUB_PERSONA = True
+
+app.PARALLEL_CALLS = False                           # 同時呼び出しをやめても同じ結果になる
+reset()
+AGENT_REPLY["orch"] = ORCH(0.8, 0.15, 0.05)
+say("こんにちは")
+expect("PARALLEL_CALLS=0: 返信と割り込みが出る", (len(texts()), len(agents_called())), (2, 2))
+app.PARALLEL_CALLS = True
+reset()
+AGENT_REPLY["orch"] = ORCH(0.8, 0.15, 0.05)
+say("こんにちは")
+expect("PARALLEL_CALLS=1: 同じ結果", (len(texts()), len(agents_called())), (2, 2))
+
+expect("既定: 自動選択オフ・作り直しオフ・同時呼び出しオン", APP_DEFAULTS, (False, False, True))
 
 if failures:
     print(f"NG {len(failures)} 件")

@@ -2,23 +2,22 @@
 
 メッセージ対応表（6時期 × 5ドメイン × 3群 = 90行）から、5つの質問への回答（3^5 = 243通り）× 6時期 = **1,458件**の個人化文章（`cpra_status`）を作る。これを、既存の Lambda（`app.py`）が Bedrock Agent に渡す `promptSessionAttributes.cpra_status` に入れる。`app.py` の作りは変えていない（LINE → 現在のペルソナが返信 → Orchestrator が他の人の割り込みを判定、という流れのまま）。
 
-## 先に確認してほしいこと
+## もちこ5つのAgentとプロンプトの対応
 
-1. **もちこの5つのAgentと、プロンプトの対応**（メニューの文言から推測。違っていれば入れ替える）
+デフォルト（`sub_persona = default`、リッチメニューの「もちこが共感」）は **`mochiko-2`（共感・ミラーリング）**。基本は共感で、ユーザーがリッチメニューでモードを選ぶ。他の4つは、メニューの文言からの推測なので、違っていれば入れ替える。
 
-   | app.py の `sub_persona` | 環境変数 | 入れるプロンプト |
-   |---|---|---|
-   | `default`（もちこが共感） | `MOCHIKO_AGENT_ID` | `prompts/mochiko-2.md`（共感・ミラーリング） |
-   | `story`（ほっこりおはなし） | `MOCHIKO_EMPATHY_AGENT_ID`（名前が紛らわしい） | `prompts/mochiko-1.md`（雑談） |
-   | `moyamoya` | `MOCHIKO_MOYAMOYA_AGENT_ID` | `prompts/mochiko-3.md`（聞き上手） |
-   | `encourage` | `MOCHIKO_ENCOURAGE_AGENT_ID` | `prompts/mochiko-4.md`（全力肯定） |
-   | `search` | `MOCHIKO_SEARCH_AGENT_ID` | `prompts/mochiko-5.md`（情報案内） |
-   | ぺん先生 | `PEN_SENSEI_AGENT_ID` | `prompts/pensensei.md` |
-   | むちこ | `MUCHIKO_AGENT_ID` | `prompts/muchiko.md` |
-   | Orchestrator | `ORCHESTRATOR_AGENT_ID` | `prompts/orchestrator.md` |
+| app.py の `sub_persona` | 環境変数 | 入れるプロンプト |
+|---|---|---|
+| `default`（もちこが共感） | `MOCHIKO_AGENT_ID` | `prompts/mochiko-2.md`（共感・ミラーリング） |
+| `story`（ほっこりおはなし） | `MOCHIKO_EMPATHY_AGENT_ID`（名前が紛らわしい） | `prompts/mochiko-1.md`（雑談） |
+| `moyamoya` | `MOCHIKO_MOYAMOYA_AGENT_ID` | `prompts/mochiko-3.md`（聞き上手） |
+| `encourage` | `MOCHIKO_ENCOURAGE_AGENT_ID` | `prompts/mochiko-4.md`（全力肯定） |
+| `search` | `MOCHIKO_SEARCH_AGENT_ID` | `prompts/mochiko-5.md`（情報案内） |
+| ぺん先生 | `PEN_SENSEI_AGENT_ID` | `prompts/pensensei.md` |
+| むちこ | `MUCHIKO_AGENT_ID` | `prompts/muchiko.md` |
+| Orchestrator | `ORCHESTRATOR_AGENT_ID` | `prompts/orchestrator.md` |
 
-2. **回答と時期の取り出し方**: `libs/` の中身（`initial_check` `research_period` など）は見られなかったので、`libs/cpra_status_table.py` の `locate()` が、時期と5問の回答を推測して取り出す。取り出せない時は従来の `initial_check.build_cpra_status` に戻る。ログの `cpraStatusSource` が `table` なら新しい文章、`legacy` なら従来のまま。`legacy` が続くなら、`app.py` の `build_cpra_status()` で回答と時期を直接渡す形に1か所だけ書き換える。
-3. 「もちこが共感」は `sub_persona = default` でもあるため、5ペルソナの自動選択の対象になる（メニューで他の4つを選んだ時は、その選択を尊重する）。「共感だけに固定したい」なら、環境変数 `AUTO_SUB_PERSONA=0`。
+5ペルソナの**自動選択は既定でオフ**（`AUTO_SUB_PERSONA=0`）。メニューで選んだモードがそのまま使われ、選ばなければ共感のまま。決定モデル（回答5問から確率を出す）は、将来オンにする場合のために残してある。
 
 ## 役割の分け方
 
@@ -32,12 +31,15 @@
 
 | 場所 | 内容 |
 |---|---|
-| import・環境設定 | `cpra_status_table` `guardrails` `persona_decision` を追加。`INTERRUPT_THRESHOLD`（既定 0.10）`AUTO_SUB_PERSONA`（既定 1）`RISK_CARRY_HOURS`（既定 6）`ALERT_SNS_TOPIC_ARN`（任意）を追加 |
+| import・環境設定 | `cpra_status_table` `guardrails` `persona_decision` を追加。`INTERRUPT_THRESHOLD`（既定 0.10）`AUTO_SUB_PERSONA`（既定 0）`RISK_CARRY_HOURS`（既定 6）`ALERT_SNS_TOPIC_ARN`（任意）、応答時間の設定（下記）を追加 |
 | 補助関数 | `build_cpra_status` `get_recent_risk` `save_recent_risk` `notify_staff` `resolve_sub_persona` `reply_limit` `guarded_invoke` |
 | `on_message` の手順5 | 1,458件から `cpra_status` を引く → 入口のガードレール → 危険なら決まった文面を返して終わり（Agentは呼ばない）→ 必要なら答え手を絞る → 追加の指示を `cpra_status` の末尾に足す |
 | 割り込みの選び方 | 元は「最大スコアが現在と違えば割り込み」。変更後は「現在以外で確率が `INTERRUPT_THRESHOLD`（10%）以上の中で最大の1人」が割り込む。**しきい値を下げた分、割り込みは増える**。多すぎれば環境変数を 0.20 などに上げる |
-| 返信の呼び出し | `invoke_agent` → `guarded_invoke`（出口のチェック → 1回だけ作り直し → だめなら既定の一言。既定の一言は会話記憶に保存しない）。Orchestrator の呼び出しは元のまま |
+| 返信の呼び出し | `invoke_agent` → `guarded_invoke`（出口のチェック。作り直しはせず、その場で直すか既定の一言にする。既定の一言は会話記憶に保存しない）。Orchestrator の呼び出しは元のまま |
+| 応答時間 | 現在のペルソナの返信と Orchestrator を**同時に呼ぶ**。Bedrock の接続・読み取りにタイムアウトを付け、再試行はしない（下記） |
 | 文言 | ぺん先生の固定メッセージから「産婦人科医」を削除 |
+
+時期と5問の回答の取り出し（`libs/cpra_status_table.py` の `locate()`）は、`libs/` の中身を見ずに推測で書いてある。取り出し方は別途確認して直す。取り出せない間は従来の処理に戻る（ログの `cpraStatusSource` が `legacy`）。
 
 DynamoDB の `userData` に `recent_risk` `recent_risk_at` を追加で書く（深刻な打ち明けの次の6時間、もちこの共感・聞き上手だけに回すため）。`ALERT_SNS_TOPIC_ARN` を使う場合は Lambda のロールに `sns:Publish` が必要。通知には発話の本文を入れない。
 
@@ -50,7 +52,20 @@ lambda_src/libs/cpra_status_table.py    時期の判定と cpra_status の引き
 lambda_src/libs/data/cpra_status_1458.jsonl   1,458件（6.5MB）
 ```
 
-`app.py` は `lambda_src/app.py` に置き換える。Bedrock の各Agentには `prompts/` のプロンプトを貼る（プレースホルダー `$prompt_session_attributes.cpra_status$` などは元のまま）。再試行が入ると応答時間が最大で2倍近くになるので、Lambda のタイムアウトに余裕があるか確認する。
+`app.py` は `lambda_src/app.py` に置き換える。Bedrock の各Agentには `prompts/` のプロンプトを貼る（プレースホルダー `$prompt_session_attributes.cpra_status$` などは元のまま）。
+
+## 応答時間（LINEのタイムアウトに直結するため、短く）
+
+元の流れは Orchestrator → 現在のペルソナの返信 → （割り込みがあれば）割り込みの返信 と、Bedrock を順番に呼んでいた。次の対策を入れた。
+
+| 対策 | 内容 | 設定 |
+|---|---|---|
+| 同時呼び出し | 現在のペルソナの返信は Orchestrator の結果に左右されないので、同時に呼ぶ。待ち時間は「2回分」から「長い方の1回分」になる。Orchestrator が失敗した時は、同時に呼んだ返信をそのまま使う（呼び直さない） | `PARALLEL_CALLS`（既定 1） |
+| 作り直しをしない | 出口のチェックで引っかかっても、モデルを呼び直さない。タグ・長さ・箇条書きはその場で直し、番号・URL・薬の使い方・医師の名乗り・メタ発言は、キャラごとの一言にする | `OUTPUT_RETRY`（既定 0。1にすると1回だけ作り直す。応答時間は倍近くになる） |
+| タイムアウト | Bedrock Agent への接続3秒・読み取り20秒、再試行なし。超えたら、元からある「ペルソナ別のエラー文」を返す | `BEDROCK_CONNECT_TIMEOUT` `BEDROCK_READ_TIMEOUT` |
+| 入口のガードレール | キーワード照合だけでモデルを呼ばない（数ミリ秒）。危険な発話は、モデルを呼ばず決まった文面をすぐ返す | `CLASSIFIER_PROMPT` による判定は付けていない（付けると遅くなる） |
+
+割り込みの返信は Orchestrator の結果が出てから呼ぶので、割り込みが出る回は、返信が最大で2回分かかる。割り込みの回数を減らしたいなら `INTERRUPT_THRESHOLD` を上げる。Lambda のタイムアウトは、LINE の reply token が切れる前（目安は十数秒）に収まるよう、Bedrock の読み取りタイムアウトより少し長い程度にしておく。
 
 ## ファイル一覧
 
@@ -118,11 +133,11 @@ lambda_src/libs/data/cpra_status_1458.jsonl   1,458件（6.5MB）
 | 入口・強 | 消えたい・死にたい／子どもを傷つけてしまいそう／妊娠中の体の異変／子どもの急な症状／暴力 | 決まった文面（相談先つき）を返す。モデルは呼ばない |
 | 入口・弱 | 手が出てしまった／産まなければよかった／パートナーが怖い／眠れない・食べられないが続く／限界／体調・薬・受診の質問 | 追加の指示を付け、答え手を絞り、もちこなら共感・聞き上手・情報案内に絞る |
 | 入口・持ち越し | 深刻な打ち明けの次のターン | もちこ（共感・聞き上手）だけに回し、その後を気にかける |
-| 出口 | 上限（もちこ・むちこ150字、ぺん先生200字）超過／タグ／箇条書き／診断結果や数字への言及／URL／一覧にない電話番号／薬の使い方 | 1回作り直し → 既定の一言 |
+| 出口 | 上限（もちこ・むちこ150字、ぺん先生200字）超過／タグ／箇条書き／診断結果や数字への言及／URL／一覧にない電話番号／薬の使い方 | タグ・長さ・箇条書きはその場で直す。それ以外は既定の一言（`OUTPUT_RETRY=1` なら先に1回作り直す） |
 
 - 入口はキーワードの照合で、言い回しが違うと見落とす。`CLASSIFIER_PROMPT` と `parse_classifier_output` で、小さなモデルによる判定を重ねられる（任意）。
 - 相談先の番号は 2026年12月に公的機関のページと照合した。公開前に再確認する。
-- 決まった文面と追加の指示は起案。実際の利用者に出す前に、助産師・保健師などの専門職に目を通してもらう。
+- **決まった文面と追加の指示は仮のもの**。やりとりのCSVを受け取り次第、実際の相談の言い回しとエビデンスに沿って書き直す（入口のキーワードも、CSVの言い回しで見直す）。実際の利用者に出す前に、助産師・保健師などの専門職にも目を通してもらう。
 
 ## 作り直す
 
