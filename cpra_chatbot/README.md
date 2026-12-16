@@ -1,96 +1,70 @@
-# CPRA チャットボット（もちこ）用 個人化プロンプトとオーケストレーター
+# CPRA チャットボット（もちこ・ぺん先生・むちこ）用 個人化プロンプトと、app.py への組み込み
 
-メッセージ対応表（6時期 × 5ドメイン × 3群 = 90行）から、5つの質問への回答（3^5 = 243通り）× 6時期 = **1,458件**の個人化プロンプトを作り、もちこの5つのペルソナ、ぺん先生、むちこのプロンプトの `$prompt_session_attributes.cpra_status$` に挿入する。誰がどのペルソナで返すかは二段構えで確率的に決め、危険な発話はガードレールが先に受ける。
+メッセージ対応表（6時期 × 5ドメイン × 3群 = 90行）から、5つの質問への回答（3^5 = 243通り）× 6時期 = **1,458件**の個人化文章（`cpra_status`）を作る。これを、既存の Lambda（`app.py`）が Bedrock Agent に渡す `promptSessionAttributes.cpra_status` に入れる。`app.py` の作りは変えていない（LINE → 現在のペルソナが返信 → Orchestrator が他の人の割り込みを判定、という流れのまま）。
 
-## 1ターンの流れ
+## 先に確認してほしいこと
+
+1. **もちこの5つのAgentと、プロンプトの対応**（メニューの文言から推測。違っていれば入れ替える）
+
+   | app.py の `sub_persona` | 環境変数 | 入れるプロンプト |
+   |---|---|---|
+   | `default`（もちこが共感） | `MOCHIKO_AGENT_ID` | `prompts/mochiko-2.md`（共感・ミラーリング） |
+   | `story`（ほっこりおはなし） | `MOCHIKO_EMPATHY_AGENT_ID`（名前が紛らわしい） | `prompts/mochiko-1.md`（雑談） |
+   | `moyamoya` | `MOCHIKO_MOYAMOYA_AGENT_ID` | `prompts/mochiko-3.md`（聞き上手） |
+   | `encourage` | `MOCHIKO_ENCOURAGE_AGENT_ID` | `prompts/mochiko-4.md`（全力肯定） |
+   | `search` | `MOCHIKO_SEARCH_AGENT_ID` | `prompts/mochiko-5.md`（情報案内） |
+   | ぺん先生 | `PEN_SENSEI_AGENT_ID` | `prompts/pensensei.md` |
+   | むちこ | `MUCHIKO_AGENT_ID` | `prompts/muchiko.md` |
+   | Orchestrator | `ORCHESTRATOR_AGENT_ID` | `prompts/orchestrator.md` |
+
+2. **回答と時期の取り出し方**: `libs/` の中身（`initial_check` `research_period` など）は見られなかったので、`libs/cpra_status_table.py` の `locate()` が、時期と5問の回答を推測して取り出す。取り出せない時は従来の `initial_check.build_cpra_status` に戻る。ログの `cpraStatusSource` が `table` なら新しい文章、`legacy` なら従来のまま。`legacy` が続くなら、`app.py` の `build_cpra_status()` で回答と時期を直接渡す形に1か所だけ書き換える。
+3. 「もちこが共感」は `sub_persona = default` でもあるため、5ペルソナの自動選択の対象になる（メニューで他の4つを選んだ時は、その選択を尊重する）。「共感だけに固定したい」なら、環境変数 `AUTO_SUB_PERSONA=0`。
+
+## 役割の分け方
+
+- **医学・健康（症状・薬・授乳・予防接種・発達など）は、ぺん先生だけ**が担当する。ぺん先生は AI であり**医師とは名乗らない**。「私はAIですので、診断の代わりにはなりませんが」は、診断・治療・薬に関わる回答にだけ添える（それ以外では毎回言わない）。固定メッセージも「ペン先生です。ご相談はなんでしょう？」に変えてある。
+- **法律・制度（育休・手当・離婚・親権・養育費・職場のトラブルなど）は、3人のだれが答えてもよい**。一般的な仕組みを、それぞれの口調で伝える。個別の事案の法的判断は断定せず、市区町村の窓口や法テラスなど専門の相談先を勧める。ガードレールは法律の質問を止めない（`selfcheck.py` に確認例あり）。Orchestrator には、法律の質問だけを理由にぺん先生へ回さないよう書いてある。
+- **もちことむちこは別のキャラクター**で、名前はそのまま。プロンプトにも「別のキャラクター」と明記してある。
+
+## app.py の変更（最小差分）
+
+元の `app.py` からの差分は `lambda_src/app.py.diff`、変更後の全体は `lambda_src/app.py`。変えた点:
+
+| 場所 | 内容 |
+|---|---|
+| import・環境設定 | `cpra_status_table` `guardrails` `persona_decision` を追加。`INTERRUPT_THRESHOLD`（既定 0.10）`AUTO_SUB_PERSONA`（既定 1）`RISK_CARRY_HOURS`（既定 6）`ALERT_SNS_TOPIC_ARN`（任意）を追加 |
+| 補助関数 | `build_cpra_status` `get_recent_risk` `save_recent_risk` `notify_staff` `resolve_sub_persona` `reply_limit` `guarded_invoke` |
+| `on_message` の手順5 | 1,458件から `cpra_status` を引く → 入口のガードレール → 危険なら決まった文面を返して終わり（Agentは呼ばない）→ 必要なら答え手を絞る → 追加の指示を `cpra_status` の末尾に足す |
+| 割り込みの選び方 | 元は「最大スコアが現在と違えば割り込み」。変更後は「現在以外で確率が `INTERRUPT_THRESHOLD`（10%）以上の中で最大の1人」が割り込む。**しきい値を下げた分、割り込みは増える**。多すぎれば環境変数を 0.20 などに上げる |
+| 返信の呼び出し | `invoke_agent` → `guarded_invoke`（出口のチェック → 1回だけ作り直し → だめなら既定の一言。既定の一言は会話記憶に保存しない）。Orchestrator の呼び出しは元のまま |
+| 文言 | ぺん先生の固定メッセージから「産婦人科医」を削除 |
+
+DynamoDB の `userData` に `recent_risk` `recent_risk_at` を追加で書く（深刻な打ち明けの次の6時間、もちこの共感・聞き上手だけに回すため）。`ALERT_SNS_TOPIC_ARN` を使う場合は Lambda のロールに `sns:Publish` が必要。通知には発話の本文を入れない。
+
+## Lambda に足すファイル
 
 ```
-利用者の発話
-   │
-入口のガードレール（guardrails.check_input）
-   ├─ 危険が差し迫っている → 決まった文面（相談先つき）を返して終わり。モデルは呼ばない
-   └─ それ以外 → 必要なら追加の指示を付け、使うペルソナを絞る
-   │
-1段目 誰が答えるか（prompts/orchestrator.md のLLM → 確率 → 10%以上を候補に → 抽選）
-   │      もちこ（共感・雑談・相談先の案内）/ ぺん先生（医学の知識・論文検索）/ むちこ（運動・気分転換）
-   │
-2段目 もちこの時だけ、5つのペルソナのどれか（orchestrator.choose）
-   │      回答5問 ＋ 発話の合図 ＋ 直前のペルソナ → 確率 → 10%以上を候補に → 抽選
-   │
-プロンプトに入れる3つの値を用意（cpra_status / conversation_history / user_profile）
-   │
-モデル呼び出し（app.py 側）
-   │
-出口のガードレール（guardrails.check_output）  だめなら1回だけ作り直し → それでもだめなら既定の一言
+lambda_src/libs/guardrails.py           入口・出口のガードレールと相談先の一覧
+lambda_src/libs/persona_decision.py     もちこ5ペルソナの決定モデル、割り込みの選び方
+lambda_src/libs/cpra_status_table.py    時期の判定と cpra_status の引き当て
+lambda_src/libs/data/cpra_status_1458.jsonl   1,458件（6.5MB）
 ```
 
-## ファイル
+`app.py` は `lambda_src/app.py` に置き換える。Bedrock の各Agentには `prompts/` のプロンプトを貼る（プレースホルダー `$prompt_session_attributes.cpra_status$` などは元のまま）。再試行が入ると応答時間が最大で2倍近くになるので、Lambda のタイムアウトに余裕があるか確認する。
+
+## ファイル一覧
 
 | ファイル | 内容 |
 |---|---|
-| `output/cpra_status_1458.jsonl` | **挿入する文章 1,458件**（1行1件。`cpra_status` が本文。658〜2,150字、平均1,325字） |
-| `output/cpra_status_1458.xlsx` | 同上の閲覧用。回答ごとのペルソナ出現確率つき |
-| `output/knowledge_90.json` | AI用ナレッジ90件（要約・状態像・関わり方・相談先・元の文章） |
-| `output/確認用_ナレッジと設定.xlsx` | ナレッジ、ペルソナ別の手がかり、決定モデルの重みと結果、ガードレールの文面を一覧にしたもの。黄色の列に書き込める |
-| `prompts/mochiko-1〜5.md` | もちこの5つのペルソナ（雑談・共感・聞き上手・全力肯定・情報案内）。調整済み。プレースホルダーは元のまま |
-| `prompts/muchiko.md` | むちこ（運動・気分転換）。調整済み |
-| `prompts/pensensei.md` | ぺん先生（医学の知識・論文検索）。調整済み |
-| `prompts/orchestrator.md` | 1段目のLLM（誰が答えるかをJSONで出す）。調整済み。`conversation_history` だけを差し込む |
-| `pipeline.py` | 1ターンの流れ。`app.py` からは `Mochiko.run_turn()` を呼ぶ |
-| `orchestrator.py` | 1段目（LLMの出力を読む・簡易版・しきい値・抽選）と、2段目（もちこの5ペルソナの決定モデル）。`python3 orchestrator.py` で2段目の出現割合と変数重要度を表示 |
-| `guardrails.py` | 入口と出口のガードレール、相談先の一覧 |
-| `cpra_context.py` | 時期の判定（`period_code`）と `cpra_status` の引き当て（`StatusStore`） |
-| `selfcheck.py` | 動作確認（モデルは呼ばない） |
-| `build/` | 生成スクリプト。`build_contexts.py`（1,458件とワークブック）、`build_prompts.py`（プロンプト8本）、`knowledge_data.py`（ナレッジ90件）、`persona_hints.py`（あるある・褒めどころ・気持ちの仮説・全体像・組み合わせ） |
+| `lambda_src/` | Lambda に入れるもの（上記） |
+| `lambda_src/app.py.diff` | 元の app.py との差分 |
+| `prompts/` | Bedrock Agent に貼るプロンプト8本（上の対応表） |
+| `output/cpra_status_1458.xlsx` | 1,458件の閲覧用。回答ごとのペルソナ出現確率つき |
+| `output/knowledge_90.json` | AI用ナレッジ90件 |
+| `output/確認用_ナレッジと設定.xlsx` | ナレッジ、決定モデルの重みと結果、ガードレールの文面の一覧 |
+| `selfcheck.py` | 動作確認。AWS・LINEを模した部品の上で、本物の `app.py` を動かす（Bedrock は呼ばない） |
+| `build/` | 生成スクリプト（`build_contexts.py` `build_prompts.py` `knowledge_data.py` `persona_hints.py`） |
 | `source/messages_source.json` | メッセージ対応表90行の原文 |
-
-## app.py への組み込み
-
-`app.py` はこのリポジトリにないため、呼び出し口をモジュールとして用意した。モデル呼び出しだけ `app.py` 側で書く。
-
-```python
-from datetime import date
-from cpra_context import period_code
-from pipeline import Mochiko, render_prompt
-
-def route_llm(user_text, conversation_history):
-    """prompts/orchestrator.md で小さなモデルを呼び、出力の文字列をそのまま返す。省略可（省略するとキーワード版）。"""
-    system = render_prompt("orchestrator.md", {"conversation_history": conversation_history})
-    return call_small_model(system=system, user=user_text)      # app.py 側の関数
-
-mochiko = Mochiko(router=route_llm)        # 起動時に1回
-
-def generate(turn, correction):
-    """turn.prompt_file のプロンプトで返答を1つ作って返す。correction は作り直しの時だけ入る1文。
-    turn.agent が "pen_sensei" の時は、search_pubmed を使えるようにして呼ぶ。"""
-    # A) Bedrock Agents のプロンプトテンプレートに差し込ませる場合:
-    #    invoke_agent(..., sessionState={"promptSessionAttributes": turn.prompt_session_attributes})
-    # B) 自分で差し込んでモデルを直接呼ぶ場合:
-    system = render_prompt(turn.prompt_file, turn.prompt_session_attributes)
-    if correction:
-        system += "\n\n" + correction
-    return call_model(system=system, user=turn.user_text)       # app.py 側の関数
-
-period = period_code(date.today(), due_date=user.due_date, birth_date=user.birth_date)   # "P1"〜"P6" か None
-result = mochiko.run_turn(
-    period=period, answers=user.answers,          # 回答は [3, 1, 3, 3, 2] の形。未回答なら None
-    user_text=text, generate=generate,
-    conversation_history=history, user_profile=profile,
-    prev_persona=session.get("persona"), recent_risk=session.get("risk"))
-
-send_line(result.reply)
-session["persona"] = result.persona or session.get("persona")      # もちこのペルソナ（直前のペルソナへの加点に使う）
-session["risk"] = result.risk                     # 3ターンほど、または24時間たったら消す
-if result.notify_staff:
-    alert_staff(user.id, result.log)              # 人による見守り
-logger.info(result.log)                           # ペルソナ、確率、ガードレールの分類。発話の本文は含まない
-```
-
-- LLMのオーケストレーターが失敗した時や、JSONが読めない時は、キーワード版に切り替わる（ログの `router_source`）。
-- 返答の長さの上限は、もちこ・むちこが150字、ぺん先生が200字。相談先を伝える場面は300字まで。
-- 追加の指示（ガードレールが付ける）は `cpra_status` の末尾に「■今回の返信で特に気をつけること」として入る。プレースホルダーは元の3つのままで足りる。
-- 対象外の時期（出産予定日の30日前〜産後30日）と未回答の人には、時期も困りごとも決めつけない既定の文面が入る。
-- モデルの呼び出しは AWS 上では試していない。`python3 selfcheck.py` は、決まった返答を返す関数で流れだけを確かめている。
 
 ## cpra_status の中身
 
@@ -117,15 +91,13 @@ logger.info(result.log)                           # ペルソナ、確率、ガ�
 
 もちこ自身の家族構成は作り込まない。5つのペルソナが同じ「もちこ」として入れ替わるので、設定が細かいほど食い違いが出やすい。共通の薄い設定（同年代の友だち、自分の話は相づち程度）だけを5本に同じ文で入れてある。
 
-## 決定モデル（orchestrator.py）
+## 決定モデル（libs/persona_decision.py）
 
-### 1段目: 誰が答えるか
+### エージェント間（もちこ / ぺん先生 / むちこ）
 
-`prompts/orchestrator.md` のLLMが3人の確率を出す。確率が **10%以上** のエージェントを候補に残し、確率に比例して1人を選ぶ。LLMには「0.0や1.0にせず、可能性が少しでもあれば0.10以上を割り当てる」と指示してある。複数のエージェントが出る割合は、LLMの出力次第なので、運用を始めたらログの `agent_probabilities` で測る。
+現在のペルソナが返信し、Orchestrator が出した確率のうち、**現在以外で10%以上**の最大1人が割り込みメッセージを出す。ガードレールが答え手を絞っている時は、その中からだけ選ぶ。返信の上限は、もちこ・むちこ150字、ぺん先生200字（相談先を伝える場面は300字）。
 
-ガードレールが答え手を絞る: つらさが強い時（限界・暴力・子どもへの加害・産まなければよかった）は もちこ のみ、眠れない・食べられないが続く時は もちこ と ぺん先生、体調・薬の質問は ぺん先生 と もちこ。つらい時に、運動を勧める むちこ には回さない。
-
-### 2段目: もちこの5つのペルソナ
+### もちこの5ペルソナ（`sub_persona = default` の時）
 
 各ペルソナの効用 = 切片 + Σ（重み × 回答） + 発話の合図 + 直前のペルソナへの加点。softmax で確率にし、**10%以上**のペルソナを候補に残して抽選する。
 
@@ -137,9 +109,9 @@ logger.info(result.log)                           # ペルソナ、確率、ガ�
 | 選ばれる割合 | 共感 27.0% / 全力肯定 23.1% / 聞き上手 22.4% / 情報案内 20.2% / 雑談 7.3% |
 | 変数重要度（その質問の回答が1→3になった時に、出現確率の分布が動く大きさ） | Q3 助けの得にくさ 25% / Q5 自信・自責 23% / Q4 自分の性質 18% / Q2 負担の偏り 17% / Q1 お世話 16% |
 
-重みは手で置いた初期値で、データから推定したものではない。`orchestrator.py` の `BIAS` `WEIGHTS` `THRESHOLD` を変えて `python3 orchestrator.py` を走らせると、上の数字がどう変わるかを確かめられる。
+重みは手で置いた初期値で、データから推定したものではない。`persona_decision.py` の `BIAS` `WEIGHTS` `THRESHOLD` を変えて `python3 lambda_src/libs/persona_decision.py` を走らせると、上の数字がどう変わるかを確かめられる。
 
-## ガードレール（guardrails.py）
+## ガードレール（libs/guardrails.py）
 
 | 場所 | 対象 | 対応 |
 |---|---|---|

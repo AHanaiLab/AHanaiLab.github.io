@@ -1,30 +1,21 @@
 # -*- coding: utf-8 -*-
-"""オーケストレーター（二段構え）。
+"""ペルソナの決定（app.py から使う）。
 
-  1段目  誰が答えるか（もちこ / ぺん先生 / むちこ）
-         prompts/orchestrator.md のLLMが出した確率（JSON）を受け取り、しきい値（既定10%）以上を候補に残し、確率に比例して1人選ぶ。
-         LLMが使えない時やJSONが読めない時は、キーワードによる簡易版（keyword_router）を使う。
-  2段目  もちこが答える時だけ、5つのペルソナのどれで答えるか
-         5問の回答などから「効用」を計算し、softmax で出現確率に直す。しきい値以上を候補に残し、確率に比例して1つ選ぶ。
+app.py では、誰が答えるかは次のように決まる。
+  現在のキャラ（DynamoDB の persona / sub_persona。リッチメニューのキーワードで切り替わる）が、常に答える。
+  Orchestrator（Bedrock Agent）が3人の確率を出し、現在のキャラ以外で確率が INTERRUPT_THRESHOLD（既定10%）以上の人がいれば、
+  いちばん高い1人が「割り込み」の返信を出す（pick_interrupt）。
+  もちこの5つのペルソナ（sub_persona が default のとき）は、5問の回答・発話・（あれば）直前のペルソナから確率を出し、
+  10%以上を候補に残して抽選する（choose_sub）。
 
+決定モデル（もちこの5つのペルソナ）
     効用 = 切片 + Σ(質問ごとの重み × 困りごとの程度) + 発話から読み取った合図 + 直前のペルソナへの加点
     確率 = softmax(効用 / 温度)
+重みはすべて手で置いた初期値で、実データから推定したものではない。会話ログが溜まったら BIAS / WEIGHTS / INTENT_RULES を調整する。
 
-重みはすべて手で置いた初期値で、実データから推定したものではない。
-会話ログが溜まったら BIAS / WEIGHTS / INTENT_RULES を調整する。
-
-    from orchestrator import choose
-    d = choose(answers=[3, 1, 3, 3, 2], text="もう限界かも", prev_persona="chat")
-    d.persona         # 選ばれたペルソナ
-    d.probabilities   # しきい値適用前の確率
-    d.eligible        # しきい値適用後（候補だけで合計1）
-
-    r = choose_route(answers=[3, 1, 3, 3, 2], text="ストレッチしたいな", router_probs=keyword_router("ストレッチしたいな"))
-    r.agent           # "mochiko" / "pen_sensei" / "muchiko"
-    r.prompt_file     # 使うプロンプト
+    python3 persona_decision.py    # 回答243通りでの出現割合と、質問ごとの変数重要度を表示
 """
 import itertools
-import json
 import math
 import random
 import re
@@ -32,11 +23,12 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence
 
 PERSONAS = {
-    "chat":   {"no": 1, "name": "雑談・あるある", "file": "mochiko-1.md"},
-    "mirror": {"no": 2, "name": "共感・ミラーリング", "file": "mochiko-2.md"},
-    "sort":   {"no": 3, "name": "モヤモヤまとめ・聞き上手", "file": "mochiko-3.md"},
-    "praise": {"no": 4, "name": "全力肯定", "file": "mochiko-4.md"},
-    "info":   {"no": 5, "name": "一緒に調べる・情報案内", "file": "mochiko-5.md"},
+    # sub は app.py の AGENT_MAP["mochiko"] のキー。prompt は、その Agent に入れるプロンプトのファイル
+    "chat":   {"no": 1, "name": "雑談・あるある", "sub": "story", "prompt": "mochiko-1.md"},
+    "mirror": {"no": 2, "name": "共感・ミラーリング", "sub": "default", "prompt": "mochiko-2.md"},
+    "sort":   {"no": 3, "name": "モヤモヤまとめ・聞き上手", "sub": "moyamoya", "prompt": "mochiko-3.md"},
+    "praise": {"no": 4, "name": "全力肯定", "sub": "encourage", "prompt": "mochiko-4.md"},
+    "info":   {"no": 5, "name": "一緒に調べる・情報案内", "sub": "search", "prompt": "mochiko-5.md"},
 }
 ORDER = list(PERSONAS)
 
@@ -92,8 +84,9 @@ class Decision:
     signals: List[str] = field(default_factory=list)   # 発話から読み取った合図
 
     @property
-    def prompt_file(self) -> str:
-        return PERSONAS[self.persona]["file"]
+    def sub(self) -> str:
+        """app.py の sub_persona のキー（story / default / moyamoya / encourage / search）"""
+        return PERSONAS[self.persona]["sub"]
 
 
 def _check_answers(answers: Sequence[int]) -> List[int]:
@@ -178,93 +171,51 @@ def sample(eligible: Dict[str, float], rng: Optional[random.Random] = None) -> s
 
 
 # ---------------------------------------------------------------------------
-# 1段目: 誰が答えるか（もちこ / ぺん先生 / むちこ）
+# 答え手（もちこ / ぺん先生 / むちこ）
 # ---------------------------------------------------------------------------
 AGENTS = {
-    "mochiko": {"name": "もちこ", "file": None, "max_chars": 150,     # file は PERSONAS のうち、選ばれた1つ
-                "role": "共感・傾聴・雑談・励まし、公的な相談先や制度の案内"},
-    "pen_sensei": {"name": "ぺん先生", "file": "pensensei.md", "max_chars": 200,
-                   "role": "医学の知識の提供（論文検索）"},
-    "muchiko": {"name": "むちこ", "file": "muchiko.md", "max_chars": 150,
-                "role": "運動・ストレッチ・気分転換の提案"},
+    "mochiko": {"name": "もちこ", "max_chars": 150, "role": "共感・傾聴・雑談・励まし、公的な相談先や制度の案内"},
+    "pen_sensei": {"name": "ぺん先生", "max_chars": 200, "role": "医学の知識の提供（論文検索）"},
+    "muchiko": {"name": "むちこ", "max_chars": 150, "role": "運動・ストレッチ・気分転換の提案"},
 }
-AGENT_ORDER = list(AGENTS)
-DEFAULT_AGENT = "mochiko"
-
-_EXERCISE = r"運動|ストレッチ|散歩|ウォーキング|体を動かし|身体を動かし|筋トレ|ヨガ|体操|肩こり|肩が凝|体が凝|体がなまっ|運動不足|骨盤(体操|底筋)|リフレッシュしたい|気分転換"
-_RESOURCE = (r"(どこ|誰|だれ)に(相談|頼|聞)|相談(できる|したら|先|窓口)|窓口|預け|一時保育|一時預かり|産後ケア|ファミサポ|ファミリーサポート|支援センター|ヘルパー|家事代行"
-             r"|制度|申請|児童館|保健センター|保健師")
-_KNOW = (r"って(何|なに)|とは[?？]|について(教えて|知りたい)|教えて|調べて|知りたい|なぜ|なんで|原因|普通なの|大丈夫なの|いつから|いつまで"
-         r"|(薬|熱|湿疹|予防接種|ワクチン|離乳食|授乳|母乳|ミルク|アレルギー|悪露|骨盤)")
+INTERRUPT_THRESHOLD = 0.10      # 現在のキャラ以外で、これ以上の確率の人がいれば割り込む
 
 
-def parse_router_output(text: Optional[str]) -> Optional[Dict[str, float]]:
-    """prompts/orchestrator.md のLLMの出力（JSON）を、合計1の確率に直す。読めなければ None。"""
-    if not text:
-        return None
-    m = re.search(r"\{.*\}", text, re.S)     # コードブロックの印や前置きがあっても、最初の{...}だけを見る
-    if not m:
-        return None
-    try:
-        raw = json.loads(m.group(0))
-        probs = {a: float(raw[a]) for a in AGENT_ORDER}
-    except (ValueError, KeyError, TypeError):
-        return None
-    if any(not math.isfinite(v) or v < 0 for v in probs.values()):
-        return None
-    total = sum(probs.values())
-    return {a: v / total for a, v in probs.items()} if total > 0 else None
+def max_chars(parent: str) -> int:
+    """そのキャラの返答の長さの上限"""
+    return AGENTS.get(parent, AGENTS["mochiko"])["max_chars"]
 
 
-def keyword_router(text: Optional[str]) -> Dict[str, float]:
-    """LLMが使えない時の簡易版。迷う時はもちこに寄せる。"""
-    t = text or ""
-    if re.search(_RESOURCE, t):                     # 相談先・制度・サービス探しは、もちこ（情報案内）の担当
-        return {"mochiko": 0.80, "pen_sensei": 0.15, "muchiko": 0.05}
-    if re.search(_EXERCISE, t):
-        return {"mochiko": 0.15, "pen_sensei": 0.10, "muchiko": 0.75}
-    if re.search(_KNOW, t):
-        return {"mochiko": 0.20, "pen_sensei": 0.75, "muchiko": 0.05}
-    return {"mochiko": 0.90, "pen_sensei": 0.05, "muchiko": 0.05}
+def normalize_scores(scores: Dict[str, float], known: Iterable[str]) -> Dict[str, float]:
+    """Orchestrator の出力（JSONを読んだ辞書）から、知っているキャラだけを取り出し、合計1にする。取り出せなければ空。"""
+    kept = {k: float(v) for k, v in scores.items() if k in set(known) and float(v) >= 0}
+    total = sum(kept.values())
+    return {k: v / total for k, v in kept.items()} if total > 0 else {}
 
 
-@dataclass
-class Route:
-    agent: str
-    agent_probabilities: Dict[str, float]       # しきい値適用前
-    agent_eligible: Dict[str, float]            # しきい値適用後（候補だけで合計1）
-    decision: Optional[Decision] = None         # もちこが答える時だけ。5つのペルソナの決定
+def pick_interrupt(scores: Dict[str, float], current_parent: str, known: Iterable[str],
+                   allow_agents: Optional[Iterable[str]] = None, threshold: float = INTERRUPT_THRESHOLD) -> str:
+    """割り込む人を決める。いなければ current_parent をそのまま返す。
 
-    @property
-    def persona(self) -> Optional[str]:
-        return self.decision.persona if self.decision else None
-
-    @property
-    def prompt_file(self) -> str:
-        return self.decision.prompt_file if self.decision else AGENTS[self.agent]["file"]
-
-    @property
-    def max_chars(self) -> int:
-        return AGENTS[self.agent]["max_chars"]
-
-
-def choose_route(answers: Sequence[int], text: Optional[str] = None, router_probs: Optional[Dict[str, float]] = None,
-                 prev_persona: Optional[str] = None, allow_agents: Optional[Iterable[str]] = None,
-                 allow_personas: Optional[Iterable[str]] = None, threshold: float = THRESHOLD,
-                 rng: Optional[random.Random] = None) -> Route:
-    """1ターンの経路を決める。
-
-    router_probs:  1段目の確率。None なら keyword_router(text)。
-    allow_agents:  ガードレールが答え手を絞る時に渡す（例: つらさが強い時は もちこ だけ）。
-    allow_personas: もちこの中のペルソナを絞る時に渡す。
+    現在のキャラ以外で、確率が threshold 以上の人のうち、いちばん高い1人。
+    allow_agents（ガードレールが絞った答え手）にいない人は、割り込ませない。
     """
-    probs = router_probs or keyword_router(text)
-    eligible = apply_threshold(probs, threshold, allow_agents)
-    agent = sample(eligible, rng)
-    decision = None
-    if agent == "mochiko":
-        decision = choose(answers, text, prev_persona, allow_personas, threshold=threshold, rng=rng)
-    return Route(agent, probs, eligible, decision)
+    probs = normalize_scores(scores, known)
+    allowed = set(allow_agents) if allow_agents is not None else None
+    cands = {k: v for k, v in probs.items()
+             if k != current_parent and v >= threshold and (allowed is None or k in allowed)}
+    return max(cands, key=cands.get) if cands else current_parent
+
+
+def choose_sub(answers: Optional[Sequence[int]], text: Optional[str] = None, allow_personas: Optional[Iterable[str]] = None,
+               prev_persona: Optional[str] = None, threshold: float = THRESHOLD, rng: Optional[random.Random] = None) -> Decision:
+    """もちこの5つのペルソナのどれで答えるかを決める。answers が分からない時は、すべて「2」として考える。"""
+    return choose(answers if answers is not None else NEUTRAL_ANSWERS, text, prev_persona, allow_personas,
+                  threshold=threshold, rng=rng)
+
+
+NEUTRAL_ANSWERS = (2, 2, 2, 2, 2)
+PERSONA_OF_SUB = {v["sub"]: k for k, v in PERSONAS.items()}
 
 
 # ---------------------------------------------------------------------------

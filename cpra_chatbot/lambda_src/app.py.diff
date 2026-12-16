@@ -1,0 +1,345 @@
+--- /tmp/claude-0/s/278976675988/scratchpad/app.original.py	2026-12-16 05:42:25.063198249 +0000
++++ lambda_src/app.py	2026-12-16 05:46:33.872740585 +0000
+@@ -40,6 +40,10 @@
+     participation_guide,
+     research_period,
+     survey,
++    # ガードレールとペルソナ決定（CPRA 1,458件の表を含む）
++    cpra_status_table,
++    guardrails,
++    persona_decision,
+ )
+ 
+ # --- ロガー設定 ---
+@@ -56,6 +60,16 @@
+ ORCHESTRATOR_AGENT_ID = os.environ.get('ORCHESTRATOR_AGENT_ID')
+ ORCHESTRATOR_AGENT_ALIAS_ID = os.environ.get('ORCHESTRATOR_AGENT_ALIAS_ID')
+ 
++# --- ガードレール・ペルソナ決定の設定（すべて環境変数で変えられる） ---
++# 現在のキャラ以外で、Orchestrator の確率がこれ以上の人がいれば、いちばん高い1人が割り込む（既定10%）
++INTERRUPT_THRESHOLD = float(os.environ.get('INTERRUPT_THRESHOLD', persona_decision.INTERRUPT_THRESHOLD))
++# 1 のとき、もちこの sub_persona が default なら、5つのペルソナを決定モデルで選ぶ。0 で従来どおり
++AUTO_SUB_PERSONA = os.environ.get('AUTO_SUB_PERSONA', '1') == '1'
++# 深刻な打ち明け（消えたい・子どもに手が出そう・暴力）の後、何時間は明るいキャラに切り替えないか
++RISK_CARRY_HOURS = float(os.environ.get('RISK_CARRY_HOURS', '6'))
++# 設定した時だけ、深刻な打ち明けを SNS で知らせる（本文は送らず、分類と userId のみ）
++ALERT_SNS_TOPIC_ARN = os.environ.get('ALERT_SNS_TOPIC_ARN')
++
+ REGION_NAME = os.environ.get("AWS_REGION", "ap-northeast-1")
+ TABLE_NAME = os.environ['DDB_TABLE_NAME']
+ API_GW_PROXY_ENDPOINT = os.environ.get('API_GW_PROXY_ENDPOINT')
+@@ -97,7 +111,7 @@
+     "一緒に調べる":         ("mochiko", "search", "オッケー！何について調べる？📱🔍"),
+ 
+     # ペン先生：安心感、医療、落ち着き
+-    "ぺん先生にきいてみる": ("pen_sensei", "default", "産婦人科医のペンです.ご相談はなんでしょう？"),
++    "ぺん先生にきいてみる": ("pen_sensei", "default", "ペン先生です。ご相談はなんでしょう？"),
+ 
+     # むちこ：勢い、筋肉、炎
+     "むちことおしゃべり": ("muchiko", "default", "一緒に体動かそうか！！"),
+@@ -226,6 +240,91 @@
+         return "mochiko", "default"
+ 
+ 
++def get_recent_risk(line_id):
++    """直近の深刻な打ち明けの分類（self_harm / child_harm / dv）。RISK_CARRY_HOURS を過ぎていれば None"""
++    if not DDB_TABLE:
++        return None
++    try:
++        item = DDB_TABLE.get_item(Key={'userId': line_id, 'dataType': 'userData'}).get('Item', {})
++        risk, at = item.get('recent_risk'), item.get('recent_risk_at')
++        if risk not in guardrails.CARRY_RISK or not at:
++            return None
++        if dt.now() - dt.fromisoformat(at) > datetime.timedelta(hours=RISK_CARRY_HOURS):
++            return None
++        return risk
++    except Exception as e:
++        logger.error(f"Recent risk read error: {e}")
++        return None
++
++
++def save_recent_risk(line_id, category):
++    """深刻な打ち明けを覚えておく（次のターン以降、明るいキャラに切り替えないため）"""
++    if not DDB_TABLE:
++        return
++    try:
++        DDB_TABLE.update_item(
++            Key={'userId': line_id, 'dataType': 'userData'},
++            UpdateExpression='SET recent_risk = :r, recent_risk_at = :t',
++            ExpressionAttributeValues={':r': category, ':t': dt.now().isoformat()}
++        )
++    except Exception as e:
++        logger.error(f"Recent risk write error: {e}")
++
++
++def notify_staff(line_id, category):
++    """人が見守れるよう、深刻な打ち明けを知らせる。行動ログには必ず残し、ALERT_SNS_TOPIC_ARN があれば SNS にも送る"""
++    save_action_log(line_id, "GuardrailNotify", {"category": category})
++    if not ALERT_SNS_TOPIC_ARN:
++        return
++    try:
++        boto3.client('sns', region_name=REGION_NAME).publish(
++            TopicArn=ALERT_SNS_TOPIC_ARN,
++            Subject="[CPRA bot] 見守りが必要な発話",
++            Message=f"userId={line_id} category={category}（発話の本文は含めていません。行動ログを確認してください）")
++    except Exception as e:
++        logger.error(f"SNS notify error: {e}")
++
++
++def build_cpra_status(check, initial_state):
++    """
++    (時期コード, 回答, cpra_status の文章, 出どころ) を返す。
++
++    時期と回答が分かれば、1,458件の表から引く。分からなければ従来の initial_check.build_cpra_status に戻る
++    （そのときは時期コードと回答が None になり、ガードレールは時期を問わずに見て、ペルソナの決定は全問「2」として考える）。
++    """
++    today = research_period.today_jst()
++    period, answers, text = None, None, None
++    try:
++        period, answers = cpra_status_table.locate(check, initial_state, today, research_period)
++        text = cpra_status_table.status_text(period, answers)
++    except Exception as e:
++        logger.error(f"CPRA status table error: {e}")
++    if text is None:
++        logger.warning(f"[CpraStatus] table not used (period={period}, answers={answers}); falling back to initial_check")
++        return period, answers, initial_check.build_cpra_status(check, initial_state, today), "legacy"
++    return period, answers, text, "table"
++
++
++def resolve_sub_persona(parent, sub, message, answers, guard):
++    """
++    もちこの sub_persona が default のときだけ、5つのペルソナを決定モデルで選ぶ。
++    リッチメニューで選んだサブペルソナ（default 以外）は、そのまま使う。選んだ結果は DynamoDB に保存しない。
++    """
++    if not (AUTO_SUB_PERSONA and parent == "mochiko" and sub == "default"):
++        return sub
++    try:
++        return persona_decision.choose_sub(answers, message, allow_personas=guard.allow_personas).sub
++    except Exception as e:
++        logger.error(f"Sub persona decision error: {e}")
++        return sub
++
++
++def reply_limit(parent, guard):
++    """返答の文字数の上限。相談先を伝える場面（ガードレールが広げた時）は、そちらを優先する"""
++    limit = persona_decision.max_chars(parent)
++    return max(limit, guard.max_chars) if guard.max_chars > guardrails.MAX_REPLY_CHARS else limit
++
++
+ def get_agent_ids(parent, sub):
+     """
+     ペルソナ名から (Agent ID, Agent Alias ID) のタプルを取得
+@@ -293,6 +392,42 @@
+         return ERROR_MESSAGES.get(target_persona, ERROR_MESSAGES["default"]), True
+ 
+ 
++def guarded_invoke(agent_id, agent_alias_id, session_id, text, target_persona="default",
++                   session_attributes=None, line_id=None, max_chars=None):
++    """
++    invoke_agent に、出口のガードレールを付けたもの。引数と戻り値は invoke_agent と同じ（reply_text, is_error）。
++
++    返答が長すぎる・箇条書き・診断結果への言及・一覧にない電話番号・薬の使い方・医師の名乗り、のどれかなら、
++    指示を足して1回だけ作り直す。それでもだめなら、長いだけなら文の切れ目で切り、そうでなければキャラごとの一言を返す
++    （一言は is_error=True で返し、会話履歴や要約に混ぜない）。
++    """
++    reply, is_error = invoke_agent(agent_id, agent_alias_id, session_id, text,
++                                   target_persona=target_persona, session_attributes=session_attributes)
++    if is_error:
++        return reply, True
++
++    limit = max_chars or persona_decision.max_chars(target_persona)
++    out = guardrails.check_output(reply, limit)
++    if out.ok:
++        return out.text, False
++
++    if line_id:
++        save_action_log(line_id, "GuardrailOutput", {"persona": target_persona, "violations": out.violations, "retry": True})
++    retry_attrs = dict(session_attributes or {})
++    retry_attrs['cpra_status'] = guardrails.add_instruction(retry_attrs.get('cpra_status', ''), out.correction_note())
++    reply2, is_error2 = invoke_agent(agent_id, agent_alias_id, session_id, text,
++                                     target_persona=target_persona, session_attributes=retry_attrs)
++    if not is_error2:
++        out2 = guardrails.check_output(reply2, limit)
++        if out2.ok:
++            return out2.text, False
++        if out2.violations == ["too_long"]:
++            return guardrails.trim_to_limit(out2.text, limit), False
++        if line_id:
++            save_action_log(line_id, "GuardrailOutput", {"persona": target_persona, "violations": out2.violations, "retry": False})
++    return guardrails.FALLBACK_BY_AGENT.get(target_persona, guardrails.FALLBACK_REPLY), True
++
++
+ def create_flex_message(message_text, parent_persona=None, alt_text=None,
+                         switch_persona_target=None, proxy_button_url_key=None, line_id=None,
+                         message_button_text=None, link_button=None):
+@@ -607,6 +742,41 @@
+         "currentSub": current_sub
+     })
+ 
++    # 時期とはじめの質問の CPRA の結果（CPRA の API は呼ばない。2026-10-21 華井先生定例）
++    # 時期と回答が分かれば1,458件の表から、分からなければ従来の initial_check から作る
++    cpra_period, cpra_answers, cpra_status_text, cpra_source = build_cpra_status(check, initial_state)
++
++    # ★ 入口のガードレール（危険な発話は、モデルを呼ばずに決まった返事を返す）
++    guard = guardrails.check_input(message, cpra_period, recent_risk=get_recent_risk(line_id))
++    if guard.action != "pass":
++        save_action_log(line_id, "GuardrailInput", {
++            "guardAction": guard.action, "category": guard.category, "matched": guard.matched,
++            "allowAgents": guard.allow_agents or [], "allowPersonas": guard.allow_personas or [],
++        })
++    if guard.category in guardrails.CARRY_RISK:
++        save_recent_risk(line_id, guard.category)
++    if guard.notify_staff:
++        notify_staff(line_id, guard.category)
++
++    if guard.action == "override":
++        save_action_log(line_id, "ReplyGuardrail", {"category": guard.category, "replyText": guard.reply})
++        reply_to_line(line_event.reply_token, create_flex_message(
++            guard.reply, parent_persona="mochiko", alt_text=guard.reply[:20]))
++        try:
++            memory.save_and_maybe_summarize(
++                DDB_TABLE, bedrock_runtime_client, line_id, message, guard.reply, "mochiko", "default")
++        except Exception as mem_e:
++            logger.error(f"Memory Save Error: {mem_e}")
++        return
++
++    # つらさが強い時などは、答え手を絞る（現在のキャラが絞った中にいなければ、このターンから切り替える）
++    if guard.allow_agents and current_parent not in guard.allow_agents:
++        current_parent, current_sub = guard.allow_agents[0], "default"
++        save_user_state(line_id, current_parent, current_sub)
++
++    # もちこ（default）なら、5つのペルソナを決定モデルで選ぶ
++    current_sub_used = resolve_sub_persona(current_parent, current_sub, message, cpra_answers, guard)
++
+     # 会話メモリの取得
+     try:
+         memory_attrs = memory.build_memory_attributes(DDB_TABLE, line_id)
+@@ -614,9 +784,9 @@
+         logger.error(f"Memory Fetch Error: {e}")
+         memory_attrs = {"conversation_history": "会話履歴なし", "user_profile": "データなし"}
+ 
+-    # 時期とはじめの質問の CPRA の結果（CPRA の API は呼ばない。2026-10-21 華井先生定例）
+     session_attributes = {
+-        'cpra_status': initial_check.build_cpra_status(check, initial_state, research_period.today_jst()),
++        # ガードレールの追加の指示は、cpra_status の末尾に「■今回の返信で特に気をつけること」として入る
++        'cpra_status': guardrails.add_instruction(cpra_status_text, guard.extra_instruction),
+     }
+     session_attributes.update(memory_attrs)
+ 
+@@ -658,7 +828,10 @@
+         ):
+             raise ValueError(f"orchestrator scores are not all finite numbers: {result_dict!r}")
+ 
+-        suggested_parent = max(result_dict, key=result_dict.get)
++        # 現在のキャラ以外で INTERRUPT_THRESHOLD 以上の確率の人がいれば、いちばん高い1人が割り込む。
++        # ガードレールが答え手を絞っている時は、その中だけ
++        suggested_parent = persona_decision.pick_interrupt(
++            result_dict, current_parent, AGENT_MAP, guard.allow_agents, INTERRUPT_THRESHOLD)
+ 
+         # 選ばれたペルソナが未知なら割り込みを行わず現在ペルソナにフォールバック
+         if suggested_parent not in AGENT_MAP:
+@@ -675,19 +848,21 @@
+         })
+ 
+         # フォールバック: 現在ペルソナで1回だけ応答し、返信までここで完結させて return
+-        curr_agent_id, curr_alias_id = get_agent_ids(current_parent, current_sub)
+-        reply_text, fallback_is_error = invoke_agent(
++        curr_agent_id, curr_alias_id = get_agent_ids(current_parent, current_sub_used)
++        reply_text, fallback_is_error = guarded_invoke(
+             curr_agent_id,
+             curr_alias_id,
+             session_id,
+             message,
+             target_persona=current_parent,
+-            session_attributes=session_attributes
++            session_attributes=session_attributes,
++            line_id=line_id,
++            max_chars=reply_limit(current_parent, guard)
+         )
+ 
+         save_action_log(line_id, "ReplyFallbackPersona", {
+             "parent": current_parent,
+-            "sub": current_sub,
++            "sub": current_sub_used,
+             "aliasId": curr_alias_id,
+             "replyText": reply_text,
+             "isError": fallback_is_error
+@@ -703,7 +878,7 @@
+                 memory.save_and_maybe_summarize(
+                     DDB_TABLE, bedrock_runtime_client,
+                     line_id, message, reply_text,
+-                    current_parent, current_sub,
++                    current_parent, current_sub_used,
+                 )
+         except Exception as mem_e:
+             logger.error(f"Memory Save Error: {mem_e}")
+@@ -716,26 +891,31 @@
+         "currentParent": current_parent,
+         "currentSub": current_sub,
+         "orchestratorRaw": orch_resp,
+-        "suggestedParent": suggested_parent
++        "suggestedParent": suggested_parent,
++        "interruptThreshold": INTERRUPT_THRESHOLD,
++        "cpraStatusSource": cpra_source,
++        "subUsed": current_sub_used,
+     })
+ 
+     messages_to_send = []
+ 
+     # 現在のペルソナでの応答 (Agent ID, Alias ID, session_attributesを渡す)
+-    curr_agent_id, curr_alias_id = get_agent_ids(current_parent, current_sub)
+-    current_reply_text, current_is_error = invoke_agent(
++    curr_agent_id, curr_alias_id = get_agent_ids(current_parent, current_sub_used)
++    current_reply_text, current_is_error = guarded_invoke(
+         curr_agent_id,
+         curr_alias_id,
+         session_id,
+         message,
+         target_persona=current_parent,
+-        session_attributes=session_attributes
++        session_attributes=session_attributes,
++        line_id=line_id,
++        max_chars=reply_limit(current_parent, guard)
+     )
+ 
+     # ログ保存: 現在のペルソナの応答
+     save_action_log(line_id, "ReplyCurrentPersona", {
+         "parent": current_parent,
+-        "sub": current_sub,
++        "sub": current_sub_used,
+         "aliasId": curr_alias_id,
+         "replyText": current_reply_text,
+         "isError": current_is_error
+@@ -754,18 +934,20 @@
+     interrupt_persona_name = None
+ 
+     if suggested_parent != current_parent:
+-        interrupt_sub = "default"
++        interrupt_sub = resolve_sub_persona(suggested_parent, "default", message, cpra_answers, guard)
+         interrupt_persona_name = suggested_parent
+         int_agent_id, int_alias_id = get_agent_ids(suggested_parent, interrupt_sub)
+ 
+         # 割り込みエージェントの応答生成
+-        interrupt_reply_text, interrupt_is_error = invoke_agent(
++        interrupt_reply_text, interrupt_is_error = guarded_invoke(
+             int_agent_id,
+             int_alias_id,
+             session_id,
+             message,
+             target_persona=suggested_parent,
+-            session_attributes=session_attributes
++            session_attributes=session_attributes,
++            line_id=line_id,
++            max_chars=reply_limit(suggested_parent, guard)
+         )
+ 
+         # ログ保存: 割り込み発生
+@@ -798,7 +980,7 @@
+             memory.save_and_maybe_summarize(
+                 DDB_TABLE, bedrock_runtime_client,
+                 line_id, message, current_reply_text,
+-                current_parent, current_sub,
++                current_parent, current_sub_used,
+                 interrupt_response=interrupt_to_save,
+                 interrupt_persona=interrupt_persona_name if interrupt_to_save else None,
+             )

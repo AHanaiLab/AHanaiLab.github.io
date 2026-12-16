@@ -6,8 +6,8 @@
 入力:  source/messages_source.json  メッセージ対応表90行の原文
        build/knowledge_data.py      AI用ナレッジ90件
        build/persona_hints.py       ペルソナ別の手がかり、全体像、組み合わせ
-       orchestrator.py              ペルソナ決定モデル（回答ごとの出現確率を付ける）
-出力:  output/cpra_status_1458.jsonl  ペルソナプロンプトに挿入する文章1,458件（1行1件）
+       lambda_src/libs/persona_decision.py  ペルソナ決定モデル（回答ごとの出現確率を付ける）
+出力:  lambda_src/libs/data/cpra_status_1458.jsonl  ペルソナプロンプトに挿入する文章1,458件（1行1件。Lambda に載せる）
        output/cpra_status_1458.xlsx   同上（閲覧用）
        output/knowledge_90.json       AI用ナレッジ90件
        output/確認用_ナレッジと設定.xlsx  内容を確かめるためのワークブック
@@ -20,11 +20,13 @@ from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+LIBS = os.path.join(ROOT, "lambda_src", "libs")
+DATA = os.path.join(LIBS, "data")
 sys.path.insert(0, HERE)
-sys.path.insert(0, ROOT)
+sys.path.insert(0, LIBS)
 from knowledge_data import K  # noqa: E402
 import persona_hints as H  # noqa: E402
-import orchestrator as O  # noqa: E402
+import persona_decision as O  # noqa: E402
 import guardrails as G  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -341,7 +343,8 @@ def write_json(items, recs):
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "knowledge_90.json"), "w", encoding="utf-8") as f:
         json.dump([{k: v for k, v in it.items() if k != "state_body"} for it in items.values()], f, ensure_ascii=False, indent=1)
-    with open(os.path.join(out, "cpra_status_1458.jsonl"), "w", encoding="utf-8") as f:
+    os.makedirs(DATA, exist_ok=True)
+    with open(os.path.join(DATA, "cpra_status_1458.jsonl"), "w", encoding="utf-8") as f:
         for r in recs:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
@@ -464,11 +467,12 @@ def write_xlsx(items, recs, fix_log):
         rows.append(["変数重要度", name, f"{v['importance']:.3f}（全体の {v['relative']:.0%}）",
                      "回答が1→3になった時の出現確率の動き（ポイント）: " + "　".join(f"{names[p]} {d * 100:+.1f}" for p, d in v["shift"].items())])
     for a, info in O.AGENTS.items():
-        rows.append(["答え手（1段目）", info["name"], f"返答の上限 {info['max_chars']}字",
-                     f"{info['role']}。プロンプト: " + ("mochiko-1〜5.md（2段目で選ぶ）" if info["file"] is None else info["file"])])
-    rows.append(["答え手（1段目）", "振り分けの方法", f"しきい値 {O.THRESHOLD:.0%}",
-                 "prompts/orchestrator.md のLLMが3人の確率（JSON）を出し、10%以上を候補に残して抽選する。LLMが使えない時やJSONが読めない時は、キーワードによる簡易版（orchestrator.keyword_router）。"
-                 "ガードレールが答え手を絞ることがある（つらさが強い時は もちこ のみ、など）。"])
+        rows.append(["答え手", info["name"], f"返答の上限 {info['max_chars']}字", info["role"]])
+    rows.append(["答え手", "誰が答えるか", f"割り込みのしきい値 {O.INTERRUPT_THRESHOLD:.0%}",
+                 "現在のキャラ（リッチメニューなどで選んだキャラ）が必ず答える。Orchestrator（Bedrock Agent）の確率が10%以上の、現在のキャラ以外の人のうち、"
+                 "いちばん高い1人が割り込みの返信を出す。ガードレールが答え手を絞る時は、絞られた中だけ。"])
+    for p in O.ORDER:
+        rows.append(["サブペルソナ", names[p], O.PERSONAS[p]["sub"], f"app.py の AGENT_MAP[\"mochiko\"][\"{O.PERSONAS[p]['sub']}\"] ←  {O.PERSONAS[p]['prompt']}"])
     for name, pattern, bonus in O.INTENT_RULES:
         rows.append(["発話の合図", name, "　".join(f"{names[p]} {b:+.1f}" for p, b in bonus.items()), pattern])
     sheet(wb, "決定モデル", ["種類", "項目", "値", "説明"], rows, [14, 40, 36, 130],

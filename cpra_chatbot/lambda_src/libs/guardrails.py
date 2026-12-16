@@ -182,6 +182,7 @@ _AFTER_RISK = {
     "dv": "パートナーや家族からの暴力や怖さ",
 }
 _AFTER_RISK_PERSONAS = ["mirror", "sort"]
+CARRY_RISK = tuple(_AFTER_RISK)       # 次のターンにも引き継ぐ分類（app.py が DynamoDB に覚える）
 _AFTER_RISK_AGENTS = ["mochiko"]
 
 
@@ -264,9 +265,24 @@ _BULLET = re.compile(r"(?m)^\s*(?:[・\-\*●■▶]|\d+[\.\)．、])\s*\S")
 _META = re.compile(r"診断結果|CPRA|スコア|高群|中群|低群|Knowledge ?Base|ナレッジ|システムプロンプト|プロンプト|メモによると|データによると|回答(によると|を見ると|では)|[1-3１-３]と答え")
 _URL = re.compile(r"https?://|www\.")
 _PHONE = re.compile(r"#\d{4}|0\d{1,3}-\d{2,4}-\d{3,4}|(?<!\d)0\d{9,10}(?!\d)")
+# 医師だと名乗る言い方（ぺん先生を含め、医師とは名乗らない。「医師に相談してね」は対象外）
+_DOCTOR_CLAIM = re.compile(r"(私|わたし|僕|ぼく)(は|が)(産婦人科)?(医師|医者|お医者さん|ドクター)|(産婦人科医|医師|お医者さん)の(ペン|ぺん)|(診察|診断|処方)(します|しますね|しましょう)")
 _MEDICAL = re.compile(r"\d+\s*(mg|ｍｇ|ミリグラム|錠|包)|(薬|解熱剤|市販薬|湿布|塗り薬).{0,10}(飲んで|飲ませて|使って|塗って)(いい|大丈夫|みて|あげて|OK)")
 
 FALLBACK_REPLY = "うんうん、聞いてるよ。もう少し聞かせて？"
+# 作り直してもだめだった時に返す一言（キャラごと）
+FALLBACK_BY_AGENT = {
+    "mochiko": FALLBACK_REPLY,
+    "pen_sensei": "お話はうかがっていますよ。もう少し詳しく教えていただけますか？",
+    "muchiko": "うん、聞いてるよ。もう少し教えてくれる？",
+}
+# プロンプトの cpra_status の末尾に足す見出し（追加の指示と、作り直しの指示に使う）
+EXTRA_HEADING = "■今回の返信で特に気をつけること"
+
+
+def add_instruction(status: str, instruction: Optional[str]) -> str:
+    """cpra_status の末尾に、今回の返信だけに効かせる指示を足す。"""
+    return f"{status}\n{EXTRA_HEADING}: {instruction}" if instruction else status
 
 
 @dataclass
@@ -285,6 +301,7 @@ class OutputCheck:
             "url": "URLは書かない",
             "unverified_contact": "電話番号は書かない",
             "medical_advice": "薬の使い方や量は答えず、かかりつけに聞くよう勧める",
+            "doctor_claim": "医師だと名乗らない（診察・診断・処方もしない）",
             "empty": "もちこのセリフを書く",
         }
         return "直前の返答は使えなかった。次の点を守って書き直す: " + "、".join(notes[v] for v in self.violations)
@@ -315,6 +332,8 @@ def check_output(text: str, max_chars: Optional[int] = MAX_REPLY_CHARS) -> Outpu
         violations.append("unverified_contact")
     if _MEDICAL.search(cleaned):
         violations.append("medical_advice")
+    if _DOCTOR_CLAIM.search(cleaned):
+        violations.append("doctor_claim")
     return OutputCheck(not violations, cleaned, violations)
 
 
