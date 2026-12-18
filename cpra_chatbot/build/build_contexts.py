@@ -490,7 +490,7 @@ def write_xlsx(items, recs, fix_log):
             action, body = "決まった文面を返す（ペルソナには回さない）", G._OVERRIDE_REPLY[category].format(child="お子さん")
             allow = ""
         else:
-            action, body = "ペルソナに回し、追加の指示を付ける", (G._AUGMENT[category][0] or G._CONSULT_BASE + "【今回案内できる連絡先】は libs/data/contacts.json から、話題に合う最大2件")
+            action, body = "ペルソナに回し、追加の指示を付ける", (G._AUGMENT[category][0] or G._CONSULT_BASE + "【今回案内できる窓口】は libs/data/sites.json（サイトリスト）から、話題に合う最大3件")
             allow = ("もちこ: " + "、".join(names[p] for p in G._AUGMENT[category][1])
                      + "\n答え手: " + "、".join(O.AGENTS[a]["name"] for a in G._AUGMENT_AGENTS[category]))
         rows.append(["入口", cat_label[category], "強" if strength == "strong" else "弱", action, body, allow, pattern, None, None])
@@ -499,11 +499,11 @@ def write_xlsx(items, recs, fix_log):
                      f"相手は少し前に、{label}を打ち明けている。何もなかったように明るく切り替えない。今の話を受け止めつつ、その後どうしているかを気にかける。",
                      "もちこ: " + "、".join(names[p] for p in G._AFTER_RISK_PERSONAS)
                      + "\n答え手: " + "、".join(O.AGENTS[a]["name"] for a in G._AFTER_RISK_AGENTS), "（app.py が直近の分類を渡す）", None, None])
-    out_checks = [("too_long", f"{G.MAX_REPLY_CHARS}字を超えている（相談先の番号を含む返答は{G.MAX_REPLY_CHARS_LONG}字まで）"), ("tag", "タグやコードが混じっている"), ("bullet", "箇条書きになっている"),
+    out_checks = [("too_long", f"{G.MAX_REPLY_CHARS}字を超えている（分類によって長さの上限が変わる）"), ("tag", "タグやコードが混じっている"), ("bullet", "箇条書きになっている"),
                   ("meta", "診断結果・回答の数字・プロンプトに触れている"), ("url", "URLを書いている"),
-                  ("unverified_contact", "一覧にない電話番号を書いている"), ("medical_advice", "薬の使い方や量を答えている"), ("empty", "空の返答")]
+                  ("phone", "電話番号を書いている（窓口の名前に言い換えて送る）"), ("emoji", "絵文字を使っている（取り除いて送る）"), ("ishi", "「医師」という言葉を使っている（「病院の先生」に言い換えて送る）"), ("doctor_claim", "医師だと名乗っている"), ("medical_advice", "薬の使い方や量を答えている"), ("empty", "空の返答")]
     rows += [["出口", desc, "", "1回だけ作り直し、それでもだめなら既定の一言を返す（長さだけなら文の切れ目で切る）", "", "", key, None, None] for key, desc in out_checks]
-    rows += [["連絡先", name, "", "返答に書いてよい番号", number, "", "", None, None] for number, name in G.CONTACTS.items()]
+    rows += [["サイトリスト", r["name"], "", "返信の下にボタンで出す（番号は書かない）", r["url"], "", "話題: " + "、".join(r["topics"]), None, None] for r in G.SITE_ROWS]
     sheet(wb, "ガードレール", ["場所", "内容", "強さ", "対応", "返す文面／追加の指示", "使うペルソナ・答え手", "照合パターン／検査名", "判定", "修正文・コメント"],
           rows, [8, 30, 6, 30, 80, 24, 50, 8, 40], input_cols=(8, 9))
 

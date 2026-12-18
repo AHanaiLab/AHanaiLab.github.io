@@ -118,7 +118,7 @@ FIXED_KEYWORD_ACTIONS = {
     "ほっこりおはなし":      ("mochiko", "story",   "今日あった「ほっこりエピソード」聞かせて💕"),
     "もちことモヤモヤまとめ": ("mochiko", "moyamoya", "モヤモヤしてること,全部受け止めるから言ってみて"),
     "励ましもちこ":         ("mochiko", "encourage", "おつかれさま！今日のがんばりをなんでも応援しちゃうよ！"),
-    "一緒に調べる":         ("mochiko", "search", "はいはい、おはぎも一緒に調べるよ。何が気になるのかね？📱🔍"),
+    "一緒に調べる":         ("mochiko", "search", "はいはい、おはぎも一緒に調べるよ。何が気になるのかね？"),
 
     # ペン先生：安心感、医療、落ち着き
     "ぺん先生にきいてみる": ("pen_sensei", "default", "ペン先生です。ご相談はなんでしょう？"),
@@ -410,7 +410,7 @@ def invoke_agent(agent_id, agent_alias_id, session_id, text, target_persona="def
 
 
 # 直し方が決まっていて、モデルを呼び直さなくてよい違反
-_SOFT_VIOLATIONS = {"tag", "too_long", "bullet"}
+_SOFT_VIOLATIONS = {"tag", "too_long", "bullet", "emoji", "phone", "ishi"}
 
 
 def guarded_invoke(agent_id, agent_alias_id, session_id, text, target_persona="default",
@@ -418,8 +418,8 @@ def guarded_invoke(agent_id, agent_alias_id, session_id, text, target_persona="d
     """
     invoke_agent に、出口のガードレールを付けたもの。引数と戻り値は invoke_agent と同じ（reply_text, is_error）。
 
-    長さ・タグ・箇条書きは、その場で直す（モデルは呼ばない）。
-    一覧にない電話番号・URL・薬の使い方・医師の名乗りは、キャラごとの一言を返す（is_error=True で返し、会話履歴や要約に混ぜない）。
+    長さ・タグ・箇条書き・絵文字・電話番号・「医師」は、その場で直す（モデルは呼ばない）。
+    URL・薬の使い方・医師の名乗りは、キャラごとの一言を返す（is_error=True で返し、会話履歴や要約に混ぜない）。
     OUTPUT_RETRY=1 の時だけ、指示を足してもう1回作り直す（応答時間が倍近くになる）。
     """
     reply, is_error = invoke_agent(agent_id, agent_alias_id, session_id, text,
@@ -432,14 +432,14 @@ def guarded_invoke(agent_id, agent_alias_id, session_id, text, target_persona="d
     if out.ok:
         return out.text, False
 
-    # 作り直さずに直せるもの（タグ・長さ・箇条書き）は、その場で直す。モデルは呼ばない
+    # 作り直さずに直せるもの（タグ・長さ・箇条書き・絵文字・電話番号・「医師」）は、その場で直す。モデルは呼ばない
     hard = [v for v in out.violations if v not in _SOFT_VIOLATIONS]
     if line_id:
         save_action_log(line_id, "GuardrailOutput", {"persona": target_persona, "violations": out.violations, "retry": bool(hard and OUTPUT_RETRY)})
     if not hard:
         return guardrails.trim_to_limit(out.text, limit), False
 
-    # 相談先の番号・URL・薬の使い方・医師の名乗りなどは、直さず作り直すか、キャラごとの一言にする
+    # URL・薬の使い方・医師の名乗りなどは、直さず作り直すか、キャラごとの一言にする
     if OUTPUT_RETRY:
         retry_attrs = dict(session_attributes or {})
         retry_attrs['cpra_status'] = guardrails.add_instruction(retry_attrs.get('cpra_status', ''), out.correction_note())

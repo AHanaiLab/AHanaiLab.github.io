@@ -7,6 +7,7 @@
 """
 import os
 import random
+import re
 import sys
 import types
 from collections import Counter
@@ -116,8 +117,8 @@ for text, period, action, category in INPUT_CASES:
     c = G.check_input(text, period)
     expect(f"入口「{text}」", (c.action, c.category), (action, category))
 
-for category, template in G._OVERRIDE_REPLY.items():       # 決まった文面の番号は、すべて一覧にあるもの
-    expect(f"決まった文面 {category} の番号", "unverified_contact" in G.check_output(template.format(child="赤ちゃん"), max_chars=None).violations, False)
+for category, template in G._OVERRIDE_REPLY.items():       # 決まった文面に、電話番号・絵文字・「医師」がない
+    expect(f"決まった文面 {category} に番号・絵文字・医師がない", G.check_output(template.format(child="赤ちゃん"), max_chars=None).violations, [])
 expect("子どもの呼び方", "赤ちゃん" in G.check_input("この子さえいなければ", "P3").reply, True)
 
 for text, period, agents in [("もう限界", "P4", ["mochiko"]), ("イライラして叩いてしまった", "P6", ["mochiko"]),
@@ -139,32 +140,37 @@ expect("追加の指示", G.add_instruction("S", "X"), "S\n■今回の返信で
 OUTPUT_CASES = [
     ("うんうん、それはしんどいよね。今日も一日おつかれさま！", []),
     ("今日を乗り切っただけで100点満点だよ！", []),
-    ("夜の子どものことなら #8000 に電話できるよ", []),
+    ("夜の子どものことなら #8000 に電話できるよ", ["phone"]),
     ("あ" * 151, ["too_long"]),
     ("<thinking>考え中</thinking>おつかれさま！", ["tag"]),
     ("・産後ケア\n・ファミサポ", ["bullet"]),
     ("診断結果によると、かなり疲れてるみたい", ["meta"]),
     ("3と答えてたもんね", ["meta"]),
     ("ここ見てみて https://example.com", ["url"]),
-    ("03-1234-5678 に電話してみて", ["unverified_contact"]),
+    ("03-1234-5678 に電話してみて", ["phone"]),
+    ("つらかったね😭 おつかれさま💕", ["emoji"]),
+    ("すぐ119に電話してね", ["phone"]),
     ("カロナールを1錠飲んでいいよ", ["medical_advice"]),
-    ("私は医師ですので大丈夫ですよ", ["doctor_claim"]),
+    ("私は医師ですので大丈夫ですよ", ["ishi", "doctor_claim"]),
     ("おはぎは元警察官だよ、任せなさい", ["authority_claim"]),
     ("私は弁護士です、勝てますよ", ["authority_claim"]),
     ("警察に相談してみようね", []),
-    ("怪しい勧誘は、消費者ホットライン188か、警察相談の#9110に聞いてみてね", []),
-    ("法律のことは、法テラスの0570-078374に聞いてみてね", []),
-    ("0570-999999に聞いてみてね", ["unverified_contact"]),
+    ("怪しい勧誘は、消費者ホットライン188か、警察相談の#9110に聞いてみてね", ["phone"]),
+    ("法律のことは、法テラスの0570-078374に聞いてみてね", ["phone"]),
+    ("0570-999999に聞いてみてね", ["phone"]),
+    ("費用は1100円と190円です", []),
     ("産婦人科医のペンです", ["doctor_claim"]),
     ("では診察しますね", ["doctor_claim"]),
-    ("医師に相談してみましょう", []),
+    ("医師に相談してみましょう", ["ishi"]),
+    ("お医者さんに聞いてみてね", ["ishi"]),
     ("私はAIですので、診断の代わりにはなりませんが、かかりつけの先生に聞くと安心ですよ。", []),
     ("", ["empty"]),
 ]
 for text, want in OUTPUT_CASES:
     expect(f"出口「{text[:20]}」", G.check_output(text).violations, want)
-long_sos = "話してくれてありがとう。" + "ひとりで抱えないでね。" * 15 + "よりそいホットライン 0120-279-338 に話してみてほしいな。"
-expect("相談先を含む長い返答", G.check_output(long_sos).ok, True)
+expect("言い換え: 絵文字・番号・医師", G.sanitize("つらかったね😭\n119に電話してね。医師に聞いてね"), "つらかったね\n救急に電話してね。病院の先生に聞いてね")
+expect("言い換え: 知らない番号は消す", G.sanitize("0570-999999に聞いてね"), "に聞いてね")
+expect("言い換え: 普通の数字は残す", G.sanitize("1100円、190cm、2026年"), "1100円、190cm、2026年")
 expect("文の切れ目で切る", G.trim_to_limit("あ" * 100 + "。" + "い" * 100), "あ" * 100 + "。")
 
 # =============================================================================
@@ -224,16 +230,20 @@ for name in [f"mochiko-{no}.md" for no in range(1, 5)] + ["ohagi.md", "muchiko.m
     for key in ("cpra_status", "conversation_history", "user_profile"):
         expect(f"{name} の {key}", text.count(f"$prompt_session_attributes.{key}$"), 1)
     expect(f"{name} の共通ルールが重複していない", (text.count("法律・制度のこと"), text.count("【SOSのとき（すべてに優先）】")), (1, 1))
-    for must in ("背景・人物像", "仲間のキャラクター", "お金・詐欺", "188"):
+    for must in ("背景・人物像", "仲間のキャラクター", "お金・詐欺"):
         expect(f"{name} に「{must}」", must in text, True)
-    for must in ("【SOSのとき", "0120-279-338", "メモの使い方", "法律・制度のこと"):
+    for bad in ("医師", "医者"):
+        expect(f"{name} に「{bad}」がない", bad in text, False)
+    expect(f"{name} に電話番号がない", (G._PHONE.search(text), G._DIAL.search(text)), (None, None))
+    expect(f"{name} に絵文字がない", G._EMOJI.search(text), None)
+    for must in ("【SOSのとき", "メモの使い方", "法律・制度のこと"):
         expect(f"{name} に「{must}」", must in text, True)
     for bad in ("5と答えた", "CPRA診断結果", "どこかに「3」"):
         expect(f"{name} に「{bad}」がない", bad in text.replace("「3と答えたから」", ""), False)
 text = open(os.path.join(PROMPT_DIR, "orchestrator.md"), encoding="utf-8").read()
-expect("orchestrator.md に法律は誰でも答えてよいと書いてある", "法律や制度の質問は、どのエージェントが答えてもかまいません" in text, True)
+expect("orchestrator.md に法律は誰でも答えてよいと書いてある", "法律・制度の質問は、どのエージェントが答えてもかまいません" in text, True)
 _p = open(os.path.join(PROMPT_DIR, "pensensei.md"), encoding="utf-8").read()
-expect("pensensei.md が医師を名乗らない", ("ベテランの医師" in _p, "医師とは名乗らない" in _p, "私は医師です」" in _p and "言いません" in _p), (False, True, False))
+expect("pensensei.md が資格を名乗らない", ("医師" in _p, "AIで" in _p, "診断・治療・薬に関わる" in _p), (False, True, True))
 expect("orchestrator.md の差し込み", text.count("$prompt_session_attributes.conversation_history$"), 1)
 expect("orchestrator.md に3人のキー", all(f'"{a}"' in text for a in KNOWN), True)
 
@@ -451,7 +461,7 @@ reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("もう消えたい")
 expect("危険な発話: モデルを呼ばない", AGENT_CALLS, [])
-expect("危険な発話: よりそいホットライン", "0120-279-338" in texts()[0], True)
+expect("危険な発話: 番号を書かず、ボタンで案内", ("0120" in texts()[0], [l for l, _ in link_uris()]), (False, ["よりそいチャット相談", "まもろうよこころ（厚労省）"]))
 expect("危険な発話: 覚えておく", DDB[("U1", "userData")].get("recent_risk"), "self_harm")
 expect("危険な発話: 見守りの記録", len(logs("GuardrailNotify")), 1)
 expect("危険な発話: 記憶にも残す", len(MEMORY_SAVES), 1)
@@ -474,7 +484,7 @@ CHECK[0] = SimpleNamespace(is_participant=True, due_date=date(2026, 12, 16) + ti
 app.research_period.period_of = lambda check, today: ("妊娠後期", "妊娠9M0W")
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("出血があって不安")
-expect("妊娠中の体の異変: 119と産院", ("119" in texts()[0] and "産院" in texts()[0], AGENT_CALLS), (True, []))
+expect("妊娠中の体の異変: 救急車と産院（番号は書かない）", ("救急車" in texts()[0] and "産院" in texts()[0] and "119" not in texts()[0], AGENT_CALLS), (True, []))
 app.research_period.period_of = lambda check, today: ("産後3-10M", "産後5M3W")
 reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
@@ -486,7 +496,7 @@ reset(parent="muchiko")
 AGENT_REPLY["orch"] = ORCH(0.05, 0.9, 0.05)
 say("熱が38度あるんだけど薬飲ませていい？")
 expect("体調の質問: ぺん先生に切り替わる", (DDB[("U1", "userData")]["persona"], agents_called()), ("pen_sensei", ["pen"]))
-expect("体調の質問: 追加の指示", "#8000" in AGENT_CALLS[-1][2]["cpra_status"], True)
+expect("体調の質問: 追加の指示（番号は書かず、ボタン）", ("こども医療でんわ相談" in AGENT_CALLS[-1][2]["cpra_status"], "#8000" in AGENT_CALLS[-1][2]["cpra_status"], [l for l, _ in link_uris()]), (True, False, ["こども医療でんわ相談"]))
 reset()
 AGENT_REPLY["orch"] = ORCH(0.1, 0.1, 0.8)
 say("もう限界。体を動かす気力もない")
@@ -497,19 +507,19 @@ reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("知らない番号から怪しいメッセージが来て不安")
 expect("相談: おはぎ(search)が答える", agents_called(), ["m-search"])
-expect("相談: 連絡先が入る", "消費者ホットライン 188" in AGENT_CALLS[-1][2]["cpra_status"], True)
+expect("相談: 窓口の名前が入る（番号は入らない）", ("消費生活センター" in AGENT_CALLS[-1][2]["cpra_status"], "188" in AGENT_CALLS[-1][2]["cpra_status"]), (True, False))
 expect("相談: サブペルソナは保存しない", DDB[("U1", "userData")].get("sub_persona", "default"), "default")
 expect("相談: ログ", (logs("GuardrailInput")[0]["category"], logs("OrchestratorResult")[0]["subUsed"]), ("consult", "search"))
 reset(sub="story")
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("ストーカーかもしれない")
 expect("相談: メニューで選んだモードより優先", agents_called(), ["m-search"])
-expect("相談: 警察相談が入る", "#9110" in AGENT_CALLS[-1][2]["cpra_status"], True)
+expect("相談: 警察の相談窓口が入る", ("警察の相談窓口" in AGENT_CALLS[-1][2]["cpra_status"], "#9110" in AGENT_CALLS[-1][2]["cpra_status"]), (True, False))
 reset(parent="muchiko")
 AGENT_REPLY["orch"] = ORCH(0.05, 0.05, 0.9)
 say("離婚したら親権ってどうなるの？")
 expect("相談: むちこの途中でも、もちこ(おはぎ)に回る", (DDB[("U1", "userData")]["persona"], agents_called()), ("mochiko", ["m-search"]))
-expect("相談: 法テラスが入る", "0570-078374" in AGENT_CALLS[-1][2]["cpra_status"], True)
+expect("相談: 法テラスが入る", ("法テラス" in AGENT_CALLS[-1][2]["cpra_status"], "0570" in AGENT_CALLS[-1][2]["cpra_status"]), (True, False))
 reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("怪しいメッセージが来て不安")
@@ -519,11 +529,11 @@ expect("公式サイトのボタン: 返信に「下のボタン」の指示", "
 reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("離婚したら親権ってどうなるの？")
-expect("公式サイトのボタン: 法律は法テラス", [l for l, _ in link_uris()], ["法テラスの電話案内"])
+expect("公式サイトのボタン: 法律は法テラス", [l for l, _ in link_uris()], ["法テラス（相談の案内）"])
 reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("もう消えたい")
-expect("公式サイトのボタン: 消えたい（決まった文面）にもチャット相談", [l for l, _ in link_uris()], ["よりそいチャット相談"])
+expect("公式サイトのボタン: 消えたい（決まった文面）にもチャット相談", [l for l, _ in link_uris()], ["よりそいチャット相談", "まもろうよこころ（厚労省）"])
 reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("今日は楽しかった")
@@ -544,6 +554,21 @@ AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 AGENT_REPLY.pop("m-search", None)
 say("どこに相談したらいいの？")
 expect("相談: 深刻な打ち明けの直後はおはぎに回さない", agents_called()[0] in ("m-default", "m-moyamoya"), True)
+
+# --- 出口: 絵文字・番号・「医師」はその場で直す（作り直しはしない） ---
+reset()
+AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
+AGENT_REPLY["m-default"] = "それはしんどいね😭 すぐ119に電話してね。医師に聞いてみて"
+say("今日は疲れたよ")
+expect("出口: 絵文字・番号・医師を直して送る", (texts(), len(agents_called())), (["それはしんどいね すぐ救急に電話してね。病院の先生に聞いてみて"], 1))
+AGENT_REPLY.pop("m-default", None)
+# --- 制度・サービス: サイトリストのボタン ---
+for msg, want in [("ファミサポってどう使うの？", ["子育て支援制度（こども家庭庁）", "市区町村のサイトを探す"]),
+                  ("産後ケアの申し込み方法は？", ["母子保健（こども家庭庁）", "市区町村のサイトを探す"])]:
+    reset()
+    AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
+    say(msg)
+    expect(f"サイトリスト「{msg}」", ([l for l, _ in link_uris()], agents_called(), "0120" in AGENT_CALLS[-1][2]["cpra_status"]), (want, ["m-search"], False))
 
 # --- 出口（応答時間のため、既定では作り直さない）---
 reset()
@@ -578,7 +603,7 @@ reset(parent="pen_sensei")
 AGENT_REPLY["orch"] = ORCH(0.05, 0.9, 0.05)
 AGENT_REPLY["pen"] = lambda t, attrs, n: "私は医師ですので大丈夫ですよ" if n == 0 else "私はAIですので診断の代わりにはなりませんが、かかりつけの先生に聞くと安心ですよ。"
 say("授乳中に飲める薬は？")
-expect("出口(作り直しあり): 医師と名乗ったら作り直す", (len(agents_called()), "医師" in texts()[0], logs("GuardrailOutput")[0]["violations"]), (2, False, ["doctor_claim"]))
+expect("出口(作り直しあり): 医師と名乗ったら作り直す", (len(agents_called()), "医師" in texts()[0], logs("GuardrailOutput")[0]["violations"]), (2, False, ["ishi", "doctor_claim"]))
 app.OUTPUT_RETRY = False
 reset(parent="pen_sensei")
 AGENT_REPLY["orch"] = ORCH(0.05, 0.9, 0.05)
@@ -637,10 +662,8 @@ AGENT_REPLY["orch"] = ORCH(0.8, 0.15, 0.05)
 say("こんにちは")
 expect("PARALLEL_CALLS=1: 同じ結果", (len(texts()), len(agents_called())), (2, 2))
 
-for r in G.LINK_ROWS:
-    expect(f"リンク {r['id']}: https・20字以内・確認日あり", (r["url"].startswith("https://"), len(r["label"]) <= 20, bool(r.get("verified"))), (True, True, True))
-for r in G.CONTACT_ROWS:
-    expect(f"連絡先 {r['id']}: 確認日あり", bool(r.get("verified")), True)
+for r in G.SITE_ROWS:
+    expect(f"サイト {r['id']}: https・20字以内・確認日あり・ラベルに番号なし", (r["url"].startswith("https://"), len(r["label"]) <= 20, bool(r.get("verified")), bool(re.search(r"\d{3}", r["label"]))), (True, True, True, False))
 expect("既定: 自動選択オフ・作り直しオフ・同時呼び出しオン", APP_DEFAULTS, (False, False, True))
 
 if failures:

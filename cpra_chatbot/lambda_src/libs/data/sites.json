@@ -1,0 +1,174 @@
+{
+ "_comment": "返答に出してよい公式サイト（サイトリスト）。電話番号は置かない。返信の下にボタンで出す。LLMにはURLを渡さず、名前だけ伝える。追加・変更したら verified も更新する。URLは検索結果で確認したもので、ページ本体は開いて確認していない。",
+ "sites": [
+  {
+   "id": "consumer_188",
+   "name": "消費生活センター（消費者ホットライン）",
+   "label": "消費者ホットライン（消費者庁）",
+   "url": "https://www.caa.go.jp/policies/policy/local_cooperation/local_consumer_administration/hotline/",
+   "topics": [
+    "consumer"
+   ],
+   "note": "詐欺や怪しい勧誘、お金のトラブルの最初の相談先",
+   "source": "消費者庁",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "sos47",
+   "name": "警察の詐欺対策ページ",
+   "label": "詐欺の手口と対策",
+   "url": "https://www.npa.go.jp/bureau/safetylife/sos47/site/",
+   "topics": [
+    "consumer"
+   ],
+   "note": "詐欺の手口と対策",
+   "source": "警察庁 SOS47",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "police_consult",
+   "name": "警察の相談窓口",
+   "label": "警察への相談（警察庁）",
+   "url": "https://www.npa.go.jp/goiken_index.html",
+   "topics": [
+    "police"
+   ],
+   "note": "ストーカー・不審者・防犯。今まさに危険な時は警察に連絡",
+   "source": "警察庁",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "houterasu",
+   "name": "法テラス",
+   "label": "法テラス（相談の案内）",
+   "url": "https://www.houterasu.or.jp/site/soudanmadoguchi-houseido/support-dial.html",
+   "topics": [
+    "legal"
+   ],
+   "note": "法律の相談先の案内",
+   "source": "法テラス",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "yorisoi_chat",
+   "name": "よりそいホットライン（チャット相談）",
+   "label": "よりそいチャット相談",
+   "url": "https://yorisoi-chat.jp/",
+   "topics": [
+    "crisis"
+   ],
+   "note": "つらい気持ちの相談",
+   "source": "厚生労働省の資料に記載",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "mamorou",
+   "name": "まもろうよ こころ（相談窓口の一覧）",
+   "label": "まもろうよこころ（厚労省）",
+   "url": "https://www.mhlw.go.jp/mamorouyokokoro/",
+   "topics": [
+    "crisis"
+   ],
+   "note": "電話・SNSの相談窓口の一覧",
+   "source": "厚生労働省",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "child_189",
+   "name": "児童相談所の相談窓口",
+   "label": "児童相談所の相談窓口",
+   "url": "https://kodomoshien.cfa.go.jp/no-gyakutai/189/",
+   "topics": [
+    "child"
+   ],
+   "note": "つらい本人からの相談もできる",
+   "source": "こども家庭庁",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "oyako_line",
+   "name": "親子のための相談LINE",
+   "label": "親子のための相談LINE",
+   "url": "https://kodomoshien.cfa.go.jp/no-gyakutai/oyako-line/",
+   "topics": [
+    "child"
+   ],
+   "note": "スマホで相談できる",
+   "source": "こども家庭庁",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "child_medical",
+   "name": "こども医療でんわ相談",
+   "label": "こども医療でんわ相談",
+   "url": "https://kakarikata.mhlw.go.jp/kakaritsuke/8000.html",
+   "topics": [
+    "child_medical"
+   ],
+   "note": "夜や休みの日の子どもの体調。受付時間は都道府県ごとに違う",
+   "source": "厚生労働省",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "dv_plus",
+   "name": "DV相談プラス",
+   "label": "DV相談プラス",
+   "url": "https://soudanplus.jp/",
+   "topics": [
+    "dv"
+   ],
+   "note": "電話・チャットで相談できる",
+   "source": "内閣府男女共同参画局",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "dv_list",
+   "name": "DVの相談機関の一覧",
+   "label": "DV相談機関の一覧（内閣府）",
+   "url": "https://www.gender.go.jp/policy/no_violence/e-vaw/soudankikan.html",
+   "topics": [
+    "dv"
+   ],
+   "note": "近くの相談機関",
+   "source": "内閣府男女共同参画局",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "maternal",
+   "name": "産後ケア・保健師などの母子保健の窓口（市区町村）",
+   "label": "母子保健（こども家庭庁）",
+   "url": "https://www.cfa.go.jp/policies/boshihoken",
+   "topics": [
+    "maternal"
+   ],
+   "note": "産後ケア・産前産後サポート・こども家庭センターの案内。実際の申し込みは市区町村",
+   "source": "こども家庭庁",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "childcare",
+   "name": "一時預かり・ファミサポ・児童館などの子育て支援（市区町村）",
+   "label": "子育て支援制度（こども家庭庁）",
+   "url": "https://www.cfa.go.jp/policies/kokoseido/sukusuku",
+   "topics": [
+    "childcare"
+   ],
+   "note": "一時預かり・ファミリー・サポート・児童館などの制度の説明。料金や条件は市区町村ごとに違う",
+   "source": "こども家庭庁",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  },
+  {
+   "id": "local",
+   "name": "お住まいの市区町村のサイト",
+   "label": "市区町村のサイトを探す",
+   "url": "https://www.j-lis.go.jp/spd/map-search/cms_1069.html",
+   "topics": [
+    "local",
+    "general"
+   ],
+   "note": "全国の市区町村サイトへのリンク集",
+   "source": "J-LIS",
+   "verified": "2026-12（検索結果で確認。ページ本体は未確認）"
+  }
+ ]
+}

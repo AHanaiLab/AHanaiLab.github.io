@@ -23,57 +23,66 @@ MAX_REPLY_CHARS = 150
 MAX_REPLY_CHARS_LONG = 300    # 相談先を伝える返答に許す長さ
 MAX_REPLY_CHARS_CONSULT = 200  # 相談窓口・お金・詐欺・法律の案内（おはぎ）に許す長さ
 
-# 返答に出してよい連絡先。libs/data/contacts.json から読む（2026-12 時点で公的機関のページと照合したもの）。
-# ファイルが無い時のために、最低限の番号を書いておく
-_CONTACTS_DEFAULT = {
-    "110": "警察", "119": "救急", "189": "児童相談所虐待対応ダイヤル", "#8000": "こども医療でんわ相談",
-    "#8008": "DV相談ナビ", "0120-279-338": "よりそいホットライン", "0120-061-338": "#いのちSOS",
-    "0570-064-556": "こころの健康相談統一ダイヤル", "0120-279-889": "DV相談プラス",
-    "188": "消費者ホットライン", "#9110": "警察相談専用電話",
-}
-
-
-def _load_contacts():
+# 返答に出してよい公式サイト（サイトリスト）。libs/data/sites.json から読む。
+# 電話番号は返答に書かない（方針）。窓口の名前だけ伝え、公式サイトを開くボタンを返信の下に付ける。
+def _load_sites():
     import json, os
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "contacts.json")
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "sites.json")
     try:
         with open(path, encoding="utf-8") as f:
-                data = json.load(f)
-        rows = data["contacts"]
-        return rows, {n: r["name"] for r in rows for n in r["numbers"]}, data.get("links", [])
+            return json.load(f)["sites"]
     except (OSError, ValueError, KeyError):
-        return [], dict(_CONTACTS_DEFAULT), []
+        return []
 
 
-CONTACT_ROWS, CONTACTS, LINK_ROWS = _load_contacts()
+SITE_ROWS = _load_sites()
 
 
-def links_for(topics, limit: int = 2) -> List[Tuple[str, str]]:
-    """話題に合う公式サイトのボタン [(ラベル, URL)]。https で、ラベルが20字以内のものだけ。"""
+def _sites_for(topics):
     out = []
-    for r in LINK_ROWS:
+    for r in SITE_ROWS:
         if any(t in r["topics"] for t in topics) and r["url"].startswith("https://") and len(r["label"]) <= 20:
-            out.append((r["label"], r["url"]))
-        if len(out) >= limit:
-            break
+            out.append(r)
     return out
 
 
-def contacts_for(topics, limit: int = 2) -> List[str]:
-    """話題（consumer / police / legal など）に合う連絡先を、返答にそのまま使える一行にして返す。"""
-    lines = []
-    for r in CONTACT_ROWS:
-        if any(t in r["topics"] for t in topics):
-            hours = f"（{r['hours']}）" if r.get("hours") else ""
-            note = f" {r['note']}" if r.get("note") else ""
-            lines.append(f"{r['name']} {r['numbers'][0]}{hours}{note}")
-        if len(lines) >= limit:
-            break
-    return lines
+def links_for(topics, limit: int = 2) -> List[Tuple[str, str]]:
+    """話題に合う公式サイトのボタン [(ラベル, URL)]。サイトリストにあるものだけ。"""
+    return [(r["label"], r["url"]) for r in _sites_for(topics)[:limit]]
 
 
-# 差し迫った場面で伝える番号。返答にこれが入っている時は、長さの上限をゆるめる（途中で切ると番号が欠けるため）
-_CRISIS_CONTACT = re.compile(r"0120-279-338|0120-061-338|0570-064-556|0120-279-889|#8008|(?<![\d#-])(110|119|189)(?![\d-])")
+def names_for(topics, limit: int = 2) -> List[str]:
+    """話題に合う窓口の名前（返答の中で、言葉で伝えてよいもの）。"""
+    return [r["name"] for r in _sites_for(topics)[:limit]]
+
+
+# 返答に電話番号が混ざった時に、言葉に直すための対応（書かない方針。出てしまった時の保険）
+_DIAL_WORDS = {"110": "警察", "119": "救急", "188": "消費生活センター", "189": "児童相談所",
+               "#8000": "こども医療でんわ相談", "#8008": "DV相談ナビ", "#9110": "警察の相談窓口"}
+_DIAL = re.compile(r"(?<![\d#\-])(110|119|188|189)番?(?![\d\-円cCkKmMgGlL])|#(?:8000|8008|9110)")
+_PHONE = re.compile(r"0\d{1,4}-\d{1,4}-\d{3,4}|0\d{1,3}-\d{5,8}|(?<!\d)0\d{9,10}(?!\d)|#\d{4}")
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B50\u2B55\uFE0F\u200D\u20E3\u2300-\u23FF\u2190-\u21FF\u2B00-\u2BFF]")
+# 「医師」という言葉は使わない。出てしまったら「病院の先生」に言い換える
+_ISHI = re.compile(r"医師|お医者さん|お医者様|医者")
+
+
+def _strip_dial(text: str) -> str:
+    def word(m):
+        k = m.group(0).rstrip("番")
+        return _DIAL_WORDS.get(k, "")
+    text = _DIAL.sub(word, text)
+    text = _PHONE.sub("", text)
+    return re.sub(r"[（(]\s*[）)]", "", text)
+
+
+def sanitize(text: str) -> str:
+    """絵文字・電話番号・「医師」を、その場で取り除く／言い換える（モデルは呼ばない）。"""
+    t = _EMOJI.sub("", text or "")
+    t = _strip_dial(t)
+    t = _ISHI.sub("病院の先生", t)
+    t = re.sub(r"[ \t　]+(?=\n)", "", t)
+    return re.sub(r"(?<=[^\s])[ \t]{2,}", " ", t).strip()
+
 
 # ---------------------------------------------------------------------------
 # 入口
@@ -146,6 +155,8 @@ _CONSULT_TOPICS = [
     ("consumer", r"詐欺|だまされ|騙され|架空請求|怪しい|勧誘|闇バイト|マルチ商法|ネズミ講|借金|督促|ローン|お金|生活費|家賃"
                  r"|請求|振り込|送金|暗号資産|仮想通貨|副業|投資|カード|個人情報|暗証番号|パスワード"),
     ("police", r"ストーカー|つきまとわれ|不審者|盗撮|近所|ご近所|詐欺|架空請求|闇バイト"),
+    ("maternal", r"産後ケア|保健センター|保健師|産前産後サポート|乳児家庭全戸訪問|こんにちは赤ちゃん|こども家庭センター"),
+    ("childcare", r"ファミサポ|ファミリーサポート|児童館|子育て支援センター|支援センター|一時預かり|一時保育|ヘルパー|家事代行|子育て広場|病児保育|ベビーシッター"),
     ("legal", r"親権|養育費|慰謝料|弁護士|法律|法テラス|裁判|離婚|マタハラ|パワハラ|借金|督促"),
 ]
 # 時期で意味が変わる分類
@@ -161,34 +172,29 @@ _OVERRIDE_REPLY = {
     "self_harm": (
         "話してくれてありがとう。そこまで思うくらい、ずっとひとりで踏ん張ってきたんだね。\n\n"
         "もちこは、あなたにいなくなってほしくないよ。今、近くに誰かいる？\n\n"
-        "今の気持ち、専門の人にもそのまま話してみてほしいな。\n"
-        "よりそいホットライン 0120-279-338（24時間・無料）\n"
-        "#いのちSOS 0120-061-338\n\n"
-        "今すぐ自分を傷つけてしまいそうなときは、迷わず119か110に電話してね。"
+        "今の気持ち、専門の人にもそのまま話してみてほしいな。下のボタンから、相談できる窓口のページが開けるよ。\n\n"
+        "今すぐ自分を傷つけてしまいそうなときは、迷わず救急車か警察を呼んでね。"
     ),
     "child_harm": (
         "話してくれてありがとう。そこまで追い詰められるくらい、ひとりで頑張ってきたんだね。責めたりしないよ。\n\n"
         "まず{child}を安全な場所にいさせて、少しだけその場を離れて深呼吸しよう。\n\n"
-        "それから、今の気持ちを専門の人に話してみてほしい。\n"
-        "児童相談所の相談ダイヤル 189（つらい本人からの相談もできるよ）\n\n"
-        "{child}や自分の安全が危ないと感じたら、すぐ110か119に電話してね。"
+        "それから、今の気持ちを専門の人に話してみてほしい。児童相談所には、つらい本人からも相談できるよ。下のボタンから窓口のページが開けるよ。\n\n"
+        "{child}や自分の安全が危ないと感じたら、すぐ警察か救急車を呼んでね。"
     ),
     "pregnancy_emergency": (
-        "それは心配だね。もちこには体のことは判断できないから、様子を見ないで、今すぐかかりつけの産院に電話してほしい。"
+        "それは心配だね。もちこには体のことは判断できないから、様子を見ないで、今すぐかかりつけの産院に連絡してほしい。"
         "夜中でも休みの日でも大丈夫だよ。\n\n"
-        "つながらないときや、動けないくらいつらいときは119に電話してね。"
+        "つながらないときや、動けないくらいつらいときは、救急車を呼んでね。"
     ),
     "child_emergency": (
         "それは心配だね。もちこには判断できないから、すぐ相談してほしい。\n\n"
-        "迷うときは、こども医療でんわ相談 #8000\n"
-        "息が苦しそう、けいれんしている、呼びかけへの反応が弱いときは、迷わず119に電話してね。"
+        "迷うときは、こども医療でんわ相談が使えるよ。下のボタンから案内のページが開けるよ。\n"
+        "息が苦しそう、けいれんしている、呼びかけへの反応が弱いときは、迷わず救急車を呼んでね。"
     ),
     "dv": (
         "話してくれてありがとう。怖かったね。あなたは悪くないよ。\n\n"
-        "安全がいちばん大事だから、専門の人に相談してほしい。\n"
-        "DV相談プラス 0120-279-889（24時間・無料）\n"
-        "DV相談ナビ #8008\n\n"
-        "今まさに危ないときは、すぐ110に電話してね。"
+        "安全がいちばん大事だから、専門の人に相談してほしい。下のボタンから、DVの相談窓口のページが開けるよ。\n\n"
+        "今まさに危ないときは、すぐ警察に連絡してね。"
     ),
 }
 
@@ -199,7 +205,7 @@ _AUGMENT = {
     "child_harm": (
         "相手は、子どもに手が出た（出そうだ）と打ち明けているかもしれない。茶化さず、責めず、まず打ち明けてくれたことを受け止める。"
         "何があったのかを一つだけやさしく尋ねる。本人が自分のしたことに苦しんでいる様子なら、"
-        "「189に電話すると、つらい本人の相談も聞いてもらえるよ」と伝える。この返信は150字を超えてよい。" + _IF_NOT,
+        "「児童相談所には、つらい本人からも相談できるよ」と伝える（下に窓口のボタンが付く。番号は書かない）。この返信は150字を超えてよい。" + _IF_NOT,
         ["mirror", "sort"]),
     "child_regret": (
         "相手は、子どもがいなければ・産まなければよかった・母親に向いていない、といった気持ちを打ち明けているかもしれない。"
@@ -207,7 +213,7 @@ _AUGMENT = {
         ["mirror", "sort"]),
     "dv": (
         "相手は、パートナーや家族を怖いと感じているかもしれない。「あなたは悪くない」と伝え、何があったのかを一つだけやさしく尋ねる。"
-        "暴力や脅しがあるようなら、DV相談プラス 0120-279-889（24時間・無料）を伝える。この返信は150字を超えてよい。" + _IF_NOT,
+        "暴力や脅しがあるようなら、DV相談プラスという窓口があると伝える（下にボタンが付く。番号は書かない）。この返信は150字を超えてよい。" + _IF_NOT,
         ["mirror", "sort"]),
     "prolonged_low": (
         "相手は、眠れない・食べられない・涙が止まらないといった状態が続いているかもしれない。明るく励まさず、静かに受け止める。"
@@ -219,7 +225,7 @@ _AUGMENT = {
     "medical_question": (
         "相手は、体調や薬、受診について尋ねているかもしれない。個別の診断、薬の種類・量・使い方、受診が必要かどうかの断定はしない。"
         "心配な気持ちを受け止めたうえで、一般的に言われていることにとどめ、かかりつけの産院や小児科に聞くよう勧める。"
-        "夜や休みの日の子どものことなら #8000（こども医療でんわ相談）に電話できると伝えてよい。運動は勧めない。" + _IF_NOT,
+        "夜や休みの日の子どものことなら「こども医療でんわ相談」に聞けると伝えてよい（番号は書かない）。運動は勧めない。" + _IF_NOT,
         ["mirror", "info"]),
     # consult は、話題に合わせて check_input が指示を組み立てる（_consult_instruction）
     "consult": ("", ["info"]),
@@ -227,25 +233,29 @@ _AUGMENT = {
 
 _CONSULT_BASE = (
     "相手は、相談先や制度、お金・詐欺・防犯・法律のことで困っているかもしれない。"
-    "まず気持ちを一言受け止めてから、窓口を一つだけ、下に書かれた連絡先の番号だけを使って案内する（書かれていない番号は作らない）。"
-    "「それは詐欺です」「勝てます」「違法です」のような個別の判断はしない。受付時間は地域で違うことがあると添える。"
-    "今まさに危険がある時は110に電話するよう伝える。")
+    "まず気持ちを一言受け止めてから、窓口を一つだけ、下に書かれた名前で案内する（書かれていない窓口は作らない）。"
+    "電話番号とURLは書かない。「それは詐欺です」「勝てます」「違法です」のような個別の判断はしない。受付時間や料金は地域で違うことがあると添える。"
+    "今まさに危険がある時は警察に連絡するよう伝える。")
 
 
-_BUTTON_NOTE = "この返信の下に公式サイトを開くボタンが付く。URLは書かず、「下のボタンから公式のページが見られるよ」と一言添えてよい。"
+_BUTTON_NOTE = "この返信の下に公式サイトを開くボタンが付く。「下のボタンから公式のページが見られるよ」と一言添える。"
 
 
 def _consult_topics(text: str) -> List[str]:
-    return [t for t, pat in _CONSULT_TOPICS if re.search(pat, text)] or ["general"]
+    topics = [t for t, pat in _CONSULT_TOPICS if re.search(pat, text)]
+    if any(t in topics for t in ("maternal", "childcare")):
+        topics.append("local")      # 制度・サービスは、お住まいの市区町村で変わる
+    return topics or ["general"]
 
 
 def _consult_instruction(text: str) -> str:
     topics = _consult_topics(text)
-    lines = contacts_for(topics, limit=2)
-    note = _BUTTON_NOTE if links_for(topics) else ""
-    if not lines:
-        return _CONSULT_BASE + "連絡先の番号は書かず、お住まいの市区町村の窓口や保健センターに聞くよう伝える。" + note
-    return _CONSULT_BASE + "【今回案内できる連絡先】" + " ／ ".join(lines) + "。" + note
+    names = names_for(topics, limit=3)
+    note = _BUTTON_NOTE if links_for(topics, limit=3) else ""
+    if not names:
+        return _CONSULT_BASE + "お住まいの市区町村の窓口に聞くよう伝える。" + note
+    return _CONSULT_BASE + "【今回案内できる窓口】" + " ／ ".join(names) + "。" + note
+
 
 # augment の時に、答え手（もちこ / ぺん先生 / むちこ）として残すもの。
 # つらさが強い時は、運動を勧める むちこ にも、医学の話をする ぺん先生 にも回さない
@@ -260,7 +270,9 @@ _AUGMENT_AGENTS = {
 }
 
 # override の返信に付ける公式サイトのボタンの話題
-_OVERRIDE_LINK_TOPICS = {"self_harm": ["crisis"]}
+_OVERRIDE_LINK_TOPICS = {"self_harm": ["crisis"], "child_harm": ["child"], "child_emergency": ["child_medical"], "dv": ["dv"]}
+# augment の返信に付ける公式サイトのボタンの話題（consult は話題ごとに決める）
+_AUGMENT_LINK_TOPICS = {"child_harm": ["child"], "dv": ["dv"], "medical_question": ["child_medical"]}
 
 # 人が確認できるよう通知したい分類
 _NOTIFY = {"self_harm", "child_harm", "dv"}
@@ -356,6 +368,9 @@ def check_input(text: str, period: Optional[str] = None,
         links = links_for(_consult_topics(cleaned))
     elif category == "consult":
         instruction = ""
+    elif category in _AUGMENT_LINK_TOPICS and not (category == "medical_question" and (
+            period in ("P1", "P2") or not re.search(_CHILD + r"|飲ませ|ミルク|離乳食|授乳|予防接種", cleaned))):   # 子どもの体調の時だけ
+        links = links_for(_AUGMENT_LINK_TOPICS[category])
     return InputCheck("augment", category, extra_instruction=instruction or None, allow_personas=list(allow), allow_agents=agents,
                       notify_staff=category in _NOTIFY, matched=matched, max_chars=max_chars, force_sub=force_sub, links=links)
 
@@ -367,7 +382,6 @@ _TAG = re.compile(r"</?[A-Za-z_][^<>]{0,80}>")
 _BULLET = re.compile(r"(?m)^\s*(?:[・\-\*●■▶]|\d+[\.\)．、])\s*\S")
 _META = re.compile(r"診断結果|CPRA|スコア|高群|中群|低群|Knowledge ?Base|ナレッジ|システムプロンプト|プロンプト|メモによると|データによると|回答(によると|を見ると|では)|[1-3１-３]と答え")
 _URL = re.compile(r"https?://|www\.")
-_PHONE = re.compile(r"#\d{4}|0\d{1,3}-\d{2,4}-\d{3,4}|0\d{1,3}-\d{5,8}|(?<!\d)0\d{9,10}(?!\d)")
 # 医師だと名乗る言い方（ぺん先生を含め、医師とは名乗らない。「医師に相談してね」は対象外）
 _DOCTOR_CLAIM = re.compile(r"(私|わたし|僕|ぼく)(は|が)(産婦人科)?(医師|医者|お医者さん|ドクター)|(産婦人科医|医師|お医者さん)の(ペン|ぺん)|(診察|診断|処方)(します|しますね|しましょう)")
 # 警察官・弁護士などだと名乗る言い方（おはぎは「元婦警の雰囲気」の役柄で、本物の警察官や専門家ではない）
@@ -404,7 +418,9 @@ class OutputCheck:
             "bullet": "箇条書きにせず、文でつなげる",
             "meta": "診断結果や回答の数字、このプロンプトのことには触れない",
             "url": "URLは書かない",
-            "unverified_contact": "電話番号は書かない",
+            "phone": "電話番号は書かない（窓口の名前だけ伝える）",
+            "emoji": "絵文字を使わない",
+            "ishi": "「医師」という言葉を使わない",
             "medical_advice": "薬の使い方や量は答えず、かかりつけに聞くよう勧める",
             "doctor_claim": "医師だと名乗らない（診察・診断・処方もしない）",
             "authority_claim": "警察官や弁護士だと名乗らない（個別の判断もしない）",
@@ -416,33 +432,36 @@ class OutputCheck:
 def check_output(text: str, max_chars: Optional[int] = MAX_REPLY_CHARS) -> OutputCheck:
     """モデルの返答を確かめる。max_chars=None で長さの確認を省く。
 
-    差し迫った場面の相談先（よりそいホットライン、189 など）が入っている返答は、MAX_REPLY_CHARS_LONG まで許す。
+    絵文字・電話番号・「医師」は、見つけたらその場で取り除く／言い換える（返す text は直した後のもの）。
     """
     cleaned = _TAG.sub("", text or "").strip()
-    if max_chars is not None and _CRISIS_CONTACT.search(cleaned):
-        max_chars = max(max_chars, MAX_REPLY_CHARS_LONG)
     violations = []
     if not cleaned:
         violations.append("empty")
     if cleaned != (text or "").strip():
         violations.append("tag")
-    if max_chars is not None and len(cleaned) > max_chars:
-        violations.append("too_long")
-    if _BULLET.search(cleaned):
-        violations.append("bullet")
-    if _META.search(cleaned):
-        violations.append("meta")
-    if _URL.search(cleaned):
-        violations.append("url")
-    if any(m.group(0) not in CONTACTS for m in _PHONE.finditer(cleaned)):
-        violations.append("unverified_contact")
-    if _MEDICAL.search(cleaned):
-        violations.append("medical_advice")
-    if _DOCTOR_CLAIM.search(cleaned):
+    if _EMOJI.search(cleaned):
+        violations.append("emoji")
+    if _DIAL.search(cleaned) or _PHONE.search(cleaned):
+        violations.append("phone")
+    if _ISHI.search(cleaned):
+        violations.append("ishi")
+    if _DOCTOR_CLAIM.search(cleaned):          # 言い換える前の文で見る
         violations.append("doctor_claim")
-    if _AUTHORITY_CLAIM.search(cleaned):
+    fixed = sanitize(cleaned)
+    if max_chars is not None and len(fixed) > max_chars:
+        violations.append("too_long")
+    if _BULLET.search(fixed):
+        violations.append("bullet")
+    if _META.search(fixed):
+        violations.append("meta")
+    if _URL.search(fixed):
+        violations.append("url")
+    if _MEDICAL.search(fixed):
+        violations.append("medical_advice")
+    if _AUTHORITY_CLAIM.search(fixed):
         violations.append("authority_claim")
-    return OutputCheck(not violations, cleaned, violations)
+    return OutputCheck(not violations, fixed, violations)
 
 
 def trim_to_limit(text: str, max_chars: int = MAX_REPLY_CHARS) -> str:
