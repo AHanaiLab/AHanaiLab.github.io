@@ -192,6 +192,7 @@ for name in [f"mochiko-{no}.md" for no in range(1, 6)] + ["muchiko.md", "pensens
     text = open(os.path.join(PROMPT_DIR, name), encoding="utf-8").read()
     for key in ("cpra_status", "conversation_history", "user_profile"):
         expect(f"{name} の {key}", text.count(f"$prompt_session_attributes.{key}$"), 1)
+    expect(f"{name} の共通ルールが重複していない", (text.count("法律・制度のこと"), text.count("【SOSのとき（すべてに優先）】")), (1, 1))
     for must in ("【SOSのとき", "0120-279-338", "メモの使い方", "法律・制度のこと"):
         expect(f"{name} に「{must}」", must in text, True)
     for bad in ("5と答えた", "CPRA診断結果", "どこかに「3」"):
