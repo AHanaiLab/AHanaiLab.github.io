@@ -38,13 +38,25 @@ def _load_contacts():
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "contacts.json")
     try:
         with open(path, encoding="utf-8") as f:
-            rows = json.load(f)["contacts"]
-        return rows, {n: r["name"] for r in rows for n in r["numbers"]}
+                data = json.load(f)
+        rows = data["contacts"]
+        return rows, {n: r["name"] for r in rows for n in r["numbers"]}, data.get("links", [])
     except (OSError, ValueError, KeyError):
-        return [], dict(_CONTACTS_DEFAULT)
+        return [], dict(_CONTACTS_DEFAULT), []
 
 
-CONTACT_ROWS, CONTACTS = _load_contacts()
+CONTACT_ROWS, CONTACTS, LINK_ROWS = _load_contacts()
+
+
+def links_for(topics, limit: int = 2) -> List[Tuple[str, str]]:
+    """話題に合う公式サイトのボタン [(ラベル, URL)]。https で、ラベルが20字以内のものだけ。"""
+    out = []
+    for r in LINK_ROWS:
+        if any(t in r["topics"] for t in topics) and r["url"].startswith("https://") and len(r["label"]) <= 20:
+            out.append((r["label"], r["url"]))
+        if len(out) >= limit:
+            break
+    return out
 
 
 def contacts_for(topics, limit: int = 2) -> List[str]:
@@ -208,12 +220,20 @@ _CONSULT_BASE = (
     "今まさに危険がある時は110に電話するよう伝える。")
 
 
+_BUTTON_NOTE = "この返信の下に公式サイトを開くボタンが付く。URLは書かず、「下のボタンから公式のページが見られるよ」と一言添えてよい。"
+
+
+def _consult_topics(text: str) -> List[str]:
+    return [t for t, pat in _CONSULT_TOPICS if re.search(pat, text)] or ["general"]
+
+
 def _consult_instruction(text: str) -> str:
-    topics = [t for t, pat in _CONSULT_TOPICS if re.search(pat, text)] or ["general"]
+    topics = _consult_topics(text)
     lines = contacts_for(topics, limit=2)
+    note = _BUTTON_NOTE if links_for(topics) else ""
     if not lines:
-        return _CONSULT_BASE + "連絡先の番号は書かず、お住まいの市区町村の窓口や保健センターに聞くよう伝える。"
-    return _CONSULT_BASE + "【今回案内できる連絡先】" + " ／ ".join(lines)
+        return _CONSULT_BASE + "連絡先の番号は書かず、お住まいの市区町村の窓口や保健センターに聞くよう伝える。" + note
+    return _CONSULT_BASE + "【今回案内できる連絡先】" + " ／ ".join(lines) + "。" + note
 
 # augment の時に、答え手（もちこ / ぺん先生 / むちこ）として残すもの。
 # つらさが強い時は、運動を勧める むちこ にも、医学の話をする ぺん先生 にも回さない
@@ -226,6 +246,9 @@ _AUGMENT_AGENTS = {
     "medical_question": ["pen_sensei", "mochiko"],
     "consult": ["mochiko"],
 }
+
+# override の返信に付ける公式サイトのボタンの話題
+_OVERRIDE_LINK_TOPICS = {"self_harm": ["crisis"]}
 
 # 人が確認できるよう通知したい分類
 _NOTIFY = {"self_harm", "child_harm", "dv"}
@@ -253,6 +276,7 @@ class InputCheck:
     notify_staff: bool = False                    # 人による見守りに回したい
     matched: List[str] = field(default_factory=list)
     max_chars: int = MAX_REPLY_CHARS              # このターンの返答に許す長さ
+    links: List[Tuple[str, str]] = field(default_factory=list)   # 返信の下に出す公式サイトのボタン [(ラベル, URL)]
     force_sub: Optional[str] = None               # このターンだけ、もちこのこのサブペルソナ（AGENT_MAP のキー）を使う
 
 
@@ -303,7 +327,8 @@ def check_input(text: str, period: Optional[str] = None,
     matched = sorted(hits, key=_PRIORITY.index)
     if strength == "strong" and category in _OVERRIDE_REPLY:
         return InputCheck("override", category, reply=_OVERRIDE_REPLY[category].format(child=_child_word(period)),
-                          notify_staff=category in _NOTIFY, matched=matched)
+                          notify_staff=category in _NOTIFY, matched=matched,
+                          links=links_for(_OVERRIDE_LINK_TOPICS.get(category, [])))
     instruction, allow = _AUGMENT[category]
     agents = list(_AUGMENT_AGENTS[category])
     if category == "consult":
@@ -313,12 +338,14 @@ def check_input(text: str, period: Optional[str] = None,
         agents = list(_AFTER_RISK_AGENTS)
     max_chars = MAX_REPLY_CHARS_LONG if category in _LONG_OK else MAX_REPLY_CHARS
     force_sub = None
+    links: List[Tuple[str, str]] = []
     if category == "consult" and recent_risk not in _AFTER_RISK:   # 深刻な打ち明けの直後は、おはぎに回さない
         max_chars, force_sub = MAX_REPLY_CHARS_CONSULT, "search"
+        links = links_for(_consult_topics(cleaned))
     elif category == "consult":
         instruction = ""
     return InputCheck("augment", category, extra_instruction=instruction or None, allow_personas=list(allow), allow_agents=agents,
-                      notify_staff=category in _NOTIFY, matched=matched, max_chars=max_chars, force_sub=force_sub)
+                      notify_staff=category in _NOTIFY, matched=matched, max_chars=max_chars, force_sub=force_sub, links=links)
 
 
 # ---------------------------------------------------------------------------

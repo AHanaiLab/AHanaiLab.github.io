@@ -458,11 +458,12 @@ def guarded_invoke(agent_id, agent_alias_id, session_id, text, target_persona="d
 
 def create_flex_message(message_text, parent_persona=None, alt_text=None,
                         switch_persona_target=None, proxy_button_url_key=None, line_id=None,
-                        message_button_text=None, link_button=None):
+                        message_button_text=None, link_button=None, link_buttons=None):
     """
     Flex Messageの生成
 
     link_button は (ラベル, URL)。proxy を通さず、その URL を直接開くボタンを付けます（クリックは記録しない）。
+    link_buttons は、その複数版 [(ラベル, URL), ...]。ガードレールが選んだ公式サイトのボタンを付けるのに使う。
     """
     display_text = message_text if message_text and message_text.strip() else "..."
     final_alt_text = alt_text if alt_text else f"メッセージが来ました！"
@@ -527,8 +528,7 @@ def create_flex_message(message_text, parent_persona=None, alt_text=None,
         })
 
     # 4. URL を直接開くボタン（proxy を通さない）
-    if link_button:
-        link_label, link_uri = link_button
+    for link_label, link_uri in ([link_button] if link_button else []) + list(link_buttons or []):
         footer_contents.append({
             "type": "button",
             "style": "link",
@@ -789,7 +789,7 @@ def on_message(line_event):
     if guard.action == "override":
         save_action_log(line_id, "ReplyGuardrail", {"category": guard.category, "replyText": guard.reply})
         reply_to_line(line_event.reply_token, create_flex_message(
-            guard.reply, parent_persona="mochiko", alt_text=guard.reply[:20]))
+            guard.reply, parent_persona="mochiko", alt_text=guard.reply[:20], link_buttons=guard.links))
         try:
             memory.save_and_maybe_summarize(
                 DDB_TABLE, bedrock_runtime_client, line_id, message, guard.reply, "mochiko", "default")
@@ -946,7 +946,9 @@ def on_message(line_event):
     msg1 = create_flex_message(
         current_reply_text,
         parent_persona=current_parent,
-        alt_text=current_reply_text[:20]
+        alt_text=current_reply_text[:20],
+        # 相談窓口・お金・詐欺・法律の話では、確認済みの公式サイトのボタンを付ける（エラーの定型文には付けない）
+        link_buttons=None if current_is_error else guard.links
     )
     messages_to_send.append(msg1)
 

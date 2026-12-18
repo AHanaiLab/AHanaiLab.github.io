@@ -174,5 +174,58 @@
    "source": "法務省・法テラス",
    "verified": "2026-12"
   }
+ ],
+ "_links_comment": "返信の下に出す公式サイトのボタン。https のみ・ラベルは20字以内（LINEの制限）。モデルには書かせず、ここにある確認済みのものだけを出す。追加・変更したら verified の日付も更新する。",
+ "links": [
+  {
+   "id": "consumer_188",
+   "label": "188（消費者庁）",
+   "url": "https://www.caa.go.jp/policies/policy/local_cooperation/local_consumer_administration/hotline/",
+   "topics": [
+    "consumer"
+   ],
+   "source": "消費者庁",
+   "verified": "2026-12"
+  },
+  {
+   "id": "sos47",
+   "label": "詐欺の手口と対策",
+   "url": "https://www.npa.go.jp/bureau/safetylife/sos47/site/",
+   "topics": [
+    "consumer"
+   ],
+   "source": "警察庁 SOS47 特殊詐欺対策ページ",
+   "verified": "2026-12"
+  },
+  {
+   "id": "police_consult",
+   "label": "警察への相談（警察庁）",
+   "url": "https://www.npa.go.jp/goiken_index.html",
+   "topics": [
+    "police"
+   ],
+   "source": "警察庁",
+   "verified": "2026-12"
+  },
+  {
+   "id": "houterasu",
+   "label": "法テラスの電話案内",
+   "url": "https://www.houterasu.or.jp/site/soudanmadoguchi-houseido/support-dial.html",
+   "topics": [
+    "legal"
+   ],
+   "source": "法テラス",
+   "verified": "2026-12"
+  },
+  {
+   "id": "yorisoi_chat",
+   "label": "よりそいチャット相談",
+   "url": "https://yorisoi-chat.jp/",
+   "topics": [
+    "crisis"
+   ],
+   "source": "厚生労働省の資料に記載",
+   "verified": "2026-12"
+  }
  ]
 }

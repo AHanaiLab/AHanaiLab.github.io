@@ -368,6 +368,16 @@ def texts():
     return out
 
 
+def link_uris():
+    """送った吹き出しの下に付いた、URLを開くボタン [(ラベル, URL)]"""
+    out = []
+    for m in (REPLIES[0] if REPLIES else []):
+        for b in (m.contents.get("footer", {}).get("contents", []) if hasattr(m, "contents") else []):
+            if b["action"]["type"] == "uri":
+                out.append((b["action"]["label"], b["action"]["uri"]))
+    return out
+
+
 def agents_called(skip_orch=True):
     return [c[0] for c in AGENT_CALLS if not (skip_orch and c[0] == "orch")]
 
@@ -482,6 +492,30 @@ expect("相談: むちこの途中でも、もちこ(おはぎ)に回る", (DDB[
 expect("相談: 法テラスが入る", "0570-078374" in AGENT_CALLS[-1][2]["cpra_status"], True)
 reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
+say("怪しいメッセージが来て不安")
+expect("公式サイトのボタン: 詐欺", [u for _, u in link_uris()],
+       ["https://www.caa.go.jp/policies/policy/local_cooperation/local_consumer_administration/hotline/", "https://www.npa.go.jp/bureau/safetylife/sos47/site/"])
+expect("公式サイトのボタン: 返信に「下のボタン」の指示", "下のボタン" in AGENT_CALLS[-1][2]["cpra_status"], True)
+reset()
+AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
+say("離婚したら親権ってどうなるの？")
+expect("公式サイトのボタン: 法律は法テラス", [l for l, _ in link_uris()], ["法テラスの電話案内"])
+reset()
+AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
+say("もう消えたい")
+expect("公式サイトのボタン: 消えたい（決まった文面）にもチャット相談", [l for l, _ in link_uris()], ["よりそいチャット相談"])
+reset()
+AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
+say("今日は楽しかった")
+expect("公式サイトのボタン: ふつうの会話には付けない", link_uris(), [])
+reset()
+AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
+AGENT_REPLY["m-search"] = lambda t, attrs, n: "診断結果によると、大丈夫"
+say("怪しいメッセージが来て不安")
+expect("公式サイトのボタン: 返答がだめで定型文になった時は付けない", link_uris(), [])
+AGENT_REPLY.pop("m-search", None)
+reset()
+AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 AGENT_REPLY["m-search"] = "あ" * 190 + "。"
 say("どこに相談したらいいの？")
 expect("相談: おはぎは200字まで", (len(texts()[0]), len(agents_called())), (191, 1))
@@ -583,6 +617,10 @@ AGENT_REPLY["orch"] = ORCH(0.8, 0.15, 0.05)
 say("こんにちは")
 expect("PARALLEL_CALLS=1: 同じ結果", (len(texts()), len(agents_called())), (2, 2))
 
+for r in G.LINK_ROWS:
+    expect(f"リンク {r['id']}: https・20字以内・確認日あり", (r["url"].startswith("https://"), len(r["label"]) <= 20, bool(r.get("verified"))), (True, True, True))
+for r in G.CONTACT_ROWS:
+    expect(f"連絡先 {r['id']}: 確認日あり", bool(r.get("verified")), True)
 expect("既定: 自動選択オフ・作り直しオフ・同時呼び出しオン", APP_DEFAULTS, (False, False, True))
 
 if failures:

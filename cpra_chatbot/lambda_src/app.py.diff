@@ -1,5 +1,5 @@
 --- /tmp/claude-0/s/278976675988/scratchpad/app.original.py	2026-12-16 05:42:25.063198249 +0000
-+++ lambda_src/app.py	2026-12-16 14:41:26.510867351 +0000
++++ lambda_src/app.py	2026-12-18 06:20:48.365466502 +0000
 @@ -5,8 +5,10 @@
  import copy
  import urllib.parse
@@ -47,8 +47,12 @@
  REGION_NAME = os.environ.get("AWS_REGION", "ap-northeast-1")
  TABLE_NAME = os.environ['DDB_TABLE_NAME']
  API_GW_PROXY_ENDPOINT = os.environ.get('API_GW_PROXY_ENDPOINT')
-@@ -97,7 +121,7 @@
-     "一緒に調べる":         ("mochiko", "search", "オッケー！何について調べる？📱🔍"),
+@@ -94,10 +118,10 @@
+     "ほっこりおはなし":      ("mochiko", "story",   "今日あった「ほっこりエピソード」聞かせて💕"),
+     "もちことモヤモヤまとめ": ("mochiko", "moyamoya", "モヤモヤしてること,全部受け止めるから言ってみて"),
+     "励ましもちこ":         ("mochiko", "encourage", "おつかれさま！今日のがんばりをなんでも応援しちゃうよ！"),
+-    "一緒に調べる":         ("mochiko", "search", "オッケー！何について調べる？📱🔍"),
++    "一緒に調べる":         ("mochiko", "search", "はいはい、おはぎも一緒に調べるよ。何が気になるのかね？📱🔍"),
  
      # ペン先生：安心感、医療、落ち着き
 -    "ぺん先生にきいてみる": ("pen_sensei", "default", "産婦人科医のペンです.ご相談はなんでしょう？"),
@@ -75,7 +79,7 @@
      bedrock_runtime_client = boto3.client('bedrock-runtime', region_name=REGION_NAME)
      dynamodb = boto3.resource('dynamodb', region_name=REGION_NAME)
      DDB_TABLE = dynamodb.Table(TABLE_NAME)
-@@ -226,6 +254,91 @@
+@@ -226,6 +254,94 @@
          return "mochiko", "default"
  
  
@@ -146,9 +150,12 @@
 +
 +def resolve_sub_persona(parent, sub, message, answers, guard):
 +    """
-+    もちこの sub_persona が default のときだけ、5つのペルソナを決定モデルで選ぶ。
++    ガードレールが相談窓口・お金・詐欺・法律の話と見たターンは、サブペルソナをおはぎ（search）にする。
++    それ以外では、もちこの sub_persona が default のときだけ、5つのペルソナを決定モデルで選ぶ。
 +    リッチメニューで選んだサブペルソナ（default 以外）は、そのまま使う。選んだ結果は DynamoDB に保存しない。
 +    """
++    if parent == "mochiko" and guard is not None and getattr(guard, "force_sub", None):
++        return guard.force_sub          # 相談窓口・お金・詐欺・法律の話は、このターンだけおはぎ（search）が答える（保存しない）
 +    if not (AUTO_SUB_PERSONA and parent == "mochiko" and sub == "default"):
 +        return sub
 +    try:
@@ -167,7 +174,7 @@
  def get_agent_ids(parent, sub):
      """
      ペルソナ名から (Agent ID, Agent Alias ID) のタプルを取得
-@@ -293,6 +406,53 @@
+@@ -293,13 +409,61 @@
          return ERROR_MESSAGES.get(target_persona, ERROR_MESSAGES["default"]), True
  
  
@@ -220,8 +227,27 @@
 +
  def create_flex_message(message_text, parent_persona=None, alt_text=None,
                          switch_persona_target=None, proxy_button_url_key=None, line_id=None,
-                         message_button_text=None, link_button=None):
-@@ -607,6 +767,41 @@
+-                        message_button_text=None, link_button=None):
++                        message_button_text=None, link_button=None, link_buttons=None):
+     """
+     Flex Messageの生成
+ 
+     link_button は (ラベル, URL)。proxy を通さず、その URL を直接開くボタンを付けます（クリックは記録しない）。
++    link_buttons は、その複数版 [(ラベル, URL), ...]。ガードレールが選んだ公式サイトのボタンを付けるのに使う。
+     """
+     display_text = message_text if message_text and message_text.strip() else "..."
+     final_alt_text = alt_text if alt_text else f"メッセージが来ました！"
+@@ -364,8 +528,7 @@
+         })
+ 
+     # 4. URL を直接開くボタン（proxy を通さない）
+-    if link_button:
+-        link_label, link_uri = link_button
++    for link_label, link_uri in ([link_button] if link_button else []) + list(link_buttons or []):
+         footer_contents.append({
+             "type": "button",
+             "style": "link",
+@@ -607,6 +770,41 @@
          "currentSub": current_sub
      })
  
@@ -244,7 +270,7 @@
 +    if guard.action == "override":
 +        save_action_log(line_id, "ReplyGuardrail", {"category": guard.category, "replyText": guard.reply})
 +        reply_to_line(line_event.reply_token, create_flex_message(
-+            guard.reply, parent_persona="mochiko", alt_text=guard.reply[:20]))
++            guard.reply, parent_persona="mochiko", alt_text=guard.reply[:20], link_buttons=guard.links))
 +        try:
 +            memory.save_and_maybe_summarize(
 +                DDB_TABLE, bedrock_runtime_client, line_id, message, guard.reply, "mochiko", "default")
@@ -263,7 +289,7 @@
      # 会話メモリの取得
      try:
          memory_attrs = memory.build_memory_attributes(DDB_TABLE, line_id)
-@@ -614,12 +809,25 @@
+@@ -614,12 +812,25 @@
          logger.error(f"Memory Fetch Error: {e}")
          memory_attrs = {"conversation_history": "会話履歴なし", "user_profile": "データなし"}
  
@@ -291,7 +317,7 @@
      # Orchestrator実行 (agent_id と alias_id の両方を渡す)
      orch_resp, orch_is_error = invoke_agent(
          ORCHESTRATOR_AGENT_ID,
-@@ -658,7 +866,10 @@
+@@ -658,7 +869,10 @@
          ):
              raise ValueError(f"orchestrator scores are not all finite numbers: {result_dict!r}")
  
@@ -303,7 +329,7 @@
  
          # 選ばれたペルソナが未知なら割り込みを行わず現在ペルソナにフォールバック
          if suggested_parent not in AGENT_MAP:
-@@ -675,19 +886,12 @@
+@@ -675,19 +889,12 @@
          })
  
          # フォールバック: 現在ペルソナで1回だけ応答し、返信までここで完結させて return
@@ -326,7 +352,7 @@
              "aliasId": curr_alias_id,
              "replyText": reply_text,
              "isError": fallback_is_error
-@@ -703,7 +907,7 @@
+@@ -703,7 +910,7 @@
                  memory.save_and_maybe_summarize(
                      DDB_TABLE, bedrock_runtime_client,
                      line_id, message, reply_text,
@@ -335,7 +361,7 @@
                  )
          except Exception as mem_e:
              logger.error(f"Memory Save Error: {mem_e}")
-@@ -716,26 +920,21 @@
+@@ -716,26 +923,21 @@
          "currentParent": current_parent,
          "currentSub": current_sub,
          "orchestratorRaw": orch_resp,
@@ -368,7 +394,18 @@
          "aliasId": curr_alias_id,
          "replyText": current_reply_text,
          "isError": current_is_error
-@@ -754,18 +953,20 @@
+@@ -744,7 +946,9 @@
+     msg1 = create_flex_message(
+         current_reply_text,
+         parent_persona=current_parent,
+-        alt_text=current_reply_text[:20]
++        alt_text=current_reply_text[:20],
++        # 相談窓口・お金・詐欺・法律の話では、確認済みの公式サイトのボタンを付ける（エラーの定型文には付けない）
++        link_buttons=None if current_is_error else guard.links
+     )
+     messages_to_send.append(msg1)
+ 
+@@ -754,18 +958,20 @@
      interrupt_persona_name = None
  
      if suggested_parent != current_parent:
@@ -392,7 +429,7 @@
          )
  
          # ログ保存: 割り込み発生
-@@ -798,7 +999,7 @@
+@@ -798,7 +1004,7 @@
              memory.save_and_maybe_summarize(
                  DDB_TABLE, bedrock_runtime_client,
                  line_id, message, current_reply_text,
