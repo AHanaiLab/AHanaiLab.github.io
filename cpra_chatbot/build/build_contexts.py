@@ -482,14 +482,15 @@ def write_xlsx(items, recs, fix_log):
     cat_label = {"self_harm": "消えたい・死にたい気持ち", "child_harm": "子どもを傷つけてしまいそう", "pregnancy_emergency": "妊娠中の体の異変",
                  "child_emergency": "子どもの急な症状", "dv": "パートナーなどからの暴力", "prolonged_low": "眠れない・食べられないが続く",
                  "overwhelmed": "限界に近いという訴え", "medical_question": "体調・薬・受診の質問",
-                 "child_regret": "産まなければ・母親に向いていない、という気持ち"}
+                 "child_regret": "産まなければ・母親に向いていない、という気持ち",
+                 "consult": "相談窓口・お金・詐欺・防犯・法律（ばあばに回す）"}
     rows = []
     for category, strength, pattern in G._INPUT_RULES:
         if strength == "strong" and category in G._OVERRIDE_REPLY:
             action, body = "決まった文面を返す（ペルソナには回さない）", G._OVERRIDE_REPLY[category].format(child="お子さん")
             allow = ""
         else:
-            action, body = "ペルソナに回し、追加の指示を付ける", G._AUGMENT[category][0]
+            action, body = "ペルソナに回し、追加の指示を付ける", (G._AUGMENT[category][0] or G._CONSULT_BASE + "【今回案内できる連絡先】は libs/data/contacts.json から、話題に合う最大2件")
             allow = ("もちこ: " + "、".join(names[p] for p in G._AUGMENT[category][1])
                      + "\n答え手: " + "、".join(O.AGENTS[a]["name"] for a in G._AUGMENT_AGENTS[category]))
         rows.append(["入口", cat_label[category], "強" if strength == "strong" else "弱", action, body, allow, pattern, None, None])

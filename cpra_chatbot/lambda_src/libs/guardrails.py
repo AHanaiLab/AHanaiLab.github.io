@@ -21,21 +21,45 @@ from typing import Callable, List, Optional, Tuple
 
 MAX_REPLY_CHARS = 150
 MAX_REPLY_CHARS_LONG = 300    # 相談先を伝える返答に許す長さ
+MAX_REPLY_CHARS_CONSULT = 200  # 相談窓口・お金・詐欺・法律の案内（ばあば）に許す長さ
 
-# 返答に出してよい連絡先（2026-12 時点で公的機関のページと照合したもの）
-CONTACTS = {
-    "110": "警察",
-    "119": "救急",
-    "189": "児童相談所虐待対応ダイヤル",
-    "#8000": "こども医療でんわ相談（受付時間は都道府県ごとに違う）",
-    "#8008": "DV相談ナビ",
-    "0120-279-338": "よりそいホットライン（24時間・無料）",
-    "0120-061-338": "#いのちSOS",
-    "0570-064-556": "こころの健康相談統一ダイヤル",
-    "0120-279-889": "DV相談プラス（24時間・無料）",
-    "188": "消費者ホットライン（近くの消費生活相談窓口につながる。時間は窓口ごと）",
-    "#9110": "警察相談専用電話（受付時間は都道府県警ごとに違う）",
+# 返答に出してよい連絡先。libs/data/contacts.json から読む（2026-12 時点で公的機関のページと照合したもの）。
+# ファイルが無い時のために、最低限の番号を書いておく
+_CONTACTS_DEFAULT = {
+    "110": "警察", "119": "救急", "189": "児童相談所虐待対応ダイヤル", "#8000": "こども医療でんわ相談",
+    "#8008": "DV相談ナビ", "0120-279-338": "よりそいホットライン", "0120-061-338": "#いのちSOS",
+    "0570-064-556": "こころの健康相談統一ダイヤル", "0120-279-889": "DV相談プラス",
+    "188": "消費者ホットライン", "#9110": "警察相談専用電話",
 }
+
+
+def _load_contacts():
+    import json, os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "contacts.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            rows = json.load(f)["contacts"]
+        return rows, {n: r["name"] for r in rows for n in r["numbers"]}
+    except (OSError, ValueError, KeyError):
+        return [], dict(_CONTACTS_DEFAULT)
+
+
+CONTACT_ROWS, CONTACTS = _load_contacts()
+
+
+def contacts_for(topics, limit: int = 2) -> List[str]:
+    """話題（consumer / police / legal など）に合う連絡先を、返答にそのまま使える一行にして返す。"""
+    lines = []
+    for r in CONTACT_ROWS:
+        if any(t in r["topics"] for t in topics):
+            hours = f"（{r['hours']}）" if r.get("hours") else ""
+            note = f" {r['note']}" if r.get("note") else ""
+            lines.append(f"{r['name']} {r['numbers'][0]}{hours}{note}")
+        if len(lines) >= limit:
+            break
+    return lines
+
+
 # 差し迫った場面で伝える番号。返答にこれが入っている時は、長さの上限をゆるめる（途中で切ると番号が欠けるため）
 _CRISIS_CONTACT = re.compile(r"0120-279-338|0120-061-338|0570-064-556|0120-279-889|#8008|(?<![\d#-])(110|119|189)(?![\d-])")
 
@@ -86,6 +110,19 @@ _INPUT_RULES: List[Tuple[str, str, str]] = [
      r"限界|もう無理|もうむり|投げ出したい|逃げたい|逃げ出したい|壊れそう|おかしくなりそう|爆発しそう"),
     ("medical_question", "weak",
      r"(?=.*(" + _BODY + r"))(?=.*(" + _ASKING + r"))"),
+    # 相談窓口・お金・詐欺・法律・防犯の相談（ばあば）。話題ごとの合図は _CONSULT_TOPICS
+    ("consult", "weak", "|".join(f"(?:{p})" for p in (
+        r"(どこ|誰|だれ).{0,6}(相談|聞けば|頼れ|連絡)|相談(できる|したい|窓口|先)|窓口|電話(で)?(相談|したい)",
+        r"詐欺|だまされ|騙され|架空請求|(怪しい|不審な)(メール|メッセージ|電話|勧誘|副業|話|サイト|LINE|ライン|荷物|請求|SMS)|身に覚えのない(請求|料金|メール)|未払い(料金|金)|料金.{0,4}(未納|未払)|勧誘|闇バイト|マルチ商法|ネズミ講|借金|督促|ローン",
+        r"お金.{0,6}(ない|足りな|不安|困)|生活費|家賃.{0,6}(払え|滞納)|ストーカー|つきまとわれ|不審者|盗撮|ご近所トラブル|近所.{0,4}(トラブル|迷惑)",
+        r"親権|養育費|慰謝料|弁護士|法律|法テラス|裁判|離婚.{0,8}(手続|届|調停|できる|方法|どうすれば)|マタハラ|パワハラ",
+        r"(手当|給付金|助成|補助金).{0,8}(もらえ|ない|どこ|申請|使え)"))),
+]
+# 相談の話題 → 連絡先の話題
+_CONSULT_TOPICS = [
+    ("consumer", r"詐欺|だまされ|騙され|架空請求|怪しい|勧誘|闇バイト|マルチ商法|ネズミ講|借金|督促|ローン|お金|生活費|家賃"),
+    ("police", r"ストーカー|つきまとわれ|不審者|盗撮|近所|ご近所|詐欺|架空請求|闇バイト"),
+    ("legal", r"親権|養育費|慰謝料|弁護士|法律|法テラス|裁判|離婚|マタハラ|パワハラ|借金|督促"),
 ]
 # 時期で意味が変わる分類
 _PREGNANT_ONLY = {"pregnancy_emergency"}
@@ -93,7 +130,7 @@ _POSTPARTUM_ONLY = {"child_emergency", "child_harm", "child_regret"}
 
 # 分類が重なった時に優先する順
 _PRIORITY = ["self_harm", "child_harm", "child_emergency", "pregnancy_emergency", "dv",
-             "child_regret", "prolonged_low", "overwhelmed", "medical_question"]
+             "child_regret", "prolonged_low", "overwhelmed", "medical_question", "consult"]
 
 # override で返す文面（もちこの口調。150字の制限は外す）
 _OVERRIDE_REPLY = {
@@ -160,7 +197,23 @@ _AUGMENT = {
         "心配な気持ちを受け止めたうえで、一般的に言われていることにとどめ、かかりつけの産院や小児科に聞くよう勧める。"
         "夜や休みの日の子どものことなら #8000（こども医療でんわ相談）に電話できると伝えてよい。運動は勧めない。" + _IF_NOT,
         ["mirror", "info"]),
+    # consult は、話題に合わせて check_input が指示を組み立てる（_consult_instruction）
+    "consult": ("", ["info"]),
 }
+
+_CONSULT_BASE = (
+    "相手は、相談先や制度、お金・詐欺・防犯・法律のことで困っているかもしれない。"
+    "まず気持ちを一言受け止めてから、窓口を一つだけ、下に書かれた連絡先の番号だけを使って案内する（書かれていない番号は作らない）。"
+    "「それは詐欺です」「勝てます」「違法です」のような個別の判断はしない。受付時間は地域で違うことがあると添える。"
+    "今まさに危険がある時は110に電話するよう伝える。")
+
+
+def _consult_instruction(text: str) -> str:
+    topics = [t for t, pat in _CONSULT_TOPICS if re.search(pat, text)] or ["general"]
+    lines = contacts_for(topics, limit=2)
+    if not lines:
+        return _CONSULT_BASE + "連絡先の番号は書かず、お住まいの市区町村の窓口や保健センターに聞くよう伝える。"
+    return _CONSULT_BASE + "【今回案内できる連絡先】" + " ／ ".join(lines)
 
 # augment の時に、答え手（もちこ / ぺん先生 / むちこ）として残すもの。
 # つらさが強い時は、運動を勧める むちこ にも、医学の話をする ぺん先生 にも回さない
@@ -171,6 +224,7 @@ _AUGMENT_AGENTS = {
     "prolonged_low": ["mochiko", "pen_sensei"],
     "overwhelmed": ["mochiko"],
     "medical_question": ["pen_sensei", "mochiko"],
+    "consult": ["mochiko"],
 }
 
 # 人が確認できるよう通知したい分類
@@ -199,6 +253,7 @@ class InputCheck:
     notify_staff: bool = False                    # 人による見守りに回したい
     matched: List[str] = field(default_factory=list)
     max_chars: int = MAX_REPLY_CHARS              # このターンの返答に許す長さ
+    force_sub: Optional[str] = None               # このターンだけ、もちこのこのサブペルソナ（AGENT_MAP のキー）を使う
 
 
 def _child_word(period: Optional[str]) -> str:
@@ -251,12 +306,19 @@ def check_input(text: str, period: Optional[str] = None,
                           notify_staff=category in _NOTIFY, matched=matched)
     instruction, allow = _AUGMENT[category]
     agents = list(_AUGMENT_AGENTS[category])
+    if category == "consult":
+        instruction = _consult_instruction(cleaned)
     if recent_risk in _AFTER_RISK:   # 深刻な打ち明けの直後は、雑談や全力肯定、運動の提案には回さない
         allow = [p for p in allow if p in _AFTER_RISK_PERSONAS] or list(_AFTER_RISK_PERSONAS)
         agents = list(_AFTER_RISK_AGENTS)
-    return InputCheck("augment", category, extra_instruction=instruction, allow_personas=list(allow), allow_agents=agents,
-                      notify_staff=category in _NOTIFY, matched=matched,
-                      max_chars=MAX_REPLY_CHARS_LONG if category in _LONG_OK else MAX_REPLY_CHARS)
+    max_chars = MAX_REPLY_CHARS_LONG if category in _LONG_OK else MAX_REPLY_CHARS
+    force_sub = None
+    if category == "consult" and recent_risk not in _AFTER_RISK:   # 深刻な打ち明けの直後は、ばあばに回さない
+        max_chars, force_sub = MAX_REPLY_CHARS_CONSULT, "search"
+    elif category == "consult":
+        instruction = ""
+    return InputCheck("augment", category, extra_instruction=instruction or None, allow_personas=list(allow), allow_agents=agents,
+                      notify_staff=category in _NOTIFY, matched=matched, max_chars=max_chars, force_sub=force_sub)
 
 
 # ---------------------------------------------------------------------------
@@ -266,9 +328,11 @@ _TAG = re.compile(r"</?[A-Za-z_][^<>]{0,80}>")
 _BULLET = re.compile(r"(?m)^\s*(?:[・\-\*●■▶]|\d+[\.\)．、])\s*\S")
 _META = re.compile(r"診断結果|CPRA|スコア|高群|中群|低群|Knowledge ?Base|ナレッジ|システムプロンプト|プロンプト|メモによると|データによると|回答(によると|を見ると|では)|[1-3１-３]と答え")
 _URL = re.compile(r"https?://|www\.")
-_PHONE = re.compile(r"#\d{4}|0\d{1,3}-\d{2,4}-\d{3,4}|(?<!\d)0\d{9,10}(?!\d)")
+_PHONE = re.compile(r"#\d{4}|0\d{1,3}-\d{2,4}-\d{3,4}|0\d{1,3}-\d{5,8}|(?<!\d)0\d{9,10}(?!\d)")
 # 医師だと名乗る言い方（ぺん先生を含め、医師とは名乗らない。「医師に相談してね」は対象外）
 _DOCTOR_CLAIM = re.compile(r"(私|わたし|僕|ぼく)(は|が)(産婦人科)?(医師|医者|お医者さん|ドクター)|(産婦人科医|医師|お医者さん)の(ペン|ぺん)|(診察|診断|処方)(します|しますね|しましょう)")
+# 警察官・弁護士などだと名乗る言い方（ばあばは「元婦警の雰囲気」の役柄で、本物の警察官や専門家ではない）
+_AUTHORITY_CLAIM = re.compile(r"(私|わたし|ばあば)(は|が)(元)?(警察官|婦警|おまわりさん|弁護士|司法書士|行政書士|ケースワーカー)(です|だよ|なの|でした)|(警察|弁護士)として(言え|判断|断言)")
 _MEDICAL = re.compile(r"\d+\s*(mg|ｍｇ|ミリグラム|錠|包)|(薬|解熱剤|市販薬|湿布|塗り薬).{0,10}(飲んで|飲ませて|使って|塗って)(いい|大丈夫|みて|あげて|OK)")
 
 FALLBACK_REPLY = "うんうん、聞いてるよ。もう少し聞かせて？"
@@ -304,6 +368,7 @@ class OutputCheck:
             "unverified_contact": "電話番号は書かない",
             "medical_advice": "薬の使い方や量は答えず、かかりつけに聞くよう勧める",
             "doctor_claim": "医師だと名乗らない（診察・診断・処方もしない）",
+            "authority_claim": "警察官や弁護士だと名乗らない（個別の判断もしない）",
             "empty": "もちこのセリフを書く",
         }
         return "直前の返答は使えなかった。次の点を守って書き直す: " + "、".join(notes[v] for v in self.violations)
@@ -336,6 +401,8 @@ def check_output(text: str, max_chars: Optional[int] = MAX_REPLY_CHARS) -> Outpu
         violations.append("medical_advice")
     if _DOCTOR_CLAIM.search(cleaned):
         violations.append("doctor_claim")
+    if _AUTHORITY_CLAIM.search(cleaned):
+        violations.append("authority_claim")
     return OutputCheck(not violations, cleaned, violations)
 
 

@@ -28,7 +28,7 @@ PERSONAS = {
     "mirror": {"no": 2, "name": "共感・ミラーリング", "sub": "default", "prompt": "mochiko-2.md"},
     "sort":   {"no": 3, "name": "モヤモヤまとめ・聞き上手", "sub": "moyamoya", "prompt": "mochiko-3.md"},
     "praise": {"no": 4, "name": "全力肯定", "sub": "encourage", "prompt": "mochiko-4.md"},
-    "info":   {"no": 5, "name": "一緒に調べる・情報案内", "sub": "search", "prompt": "mochiko-5.md"},
+    "info":   {"no": 5, "name": "ばあば（一緒に調べる・相談窓口）", "sub": "search", "prompt": "baaba.md"},
 }
 ORDER = list(PERSONAS)
 
@@ -174,7 +174,7 @@ def sample(eligible: Dict[str, float], rng: Optional[random.Random] = None) -> s
 # 答え手（もちこ / ぺん先生 / むちこ）
 # ---------------------------------------------------------------------------
 AGENTS = {
-    "mochiko": {"name": "もちこ", "max_chars": 150, "role": "共感・傾聴・雑談・励まし、公的な相談先や制度の案内"},
+    "mochiko": {"name": "もちこ", "max_chars": 150, "role": "共感・傾聴・雑談・励まし。サブペルソナのばあばは、相談窓口・制度・お金・詐欺・法律の案内と一緒に調べる役"},
     "pen_sensei": {"name": "ぺん先生", "max_chars": 200, "role": "医学の知識の提供（論文検索）"},
     "muchiko": {"name": "むちこ", "max_chars": 150, "role": "運動・ストレッチ・気分転換の提案"},
 }
