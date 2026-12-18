@@ -1,5 +1,5 @@
---- /tmp/claude-0/s/278976675988/scratchpad/app.original.py	2026-12-16 05:42:25.063198249 +0000
-+++ lambda_src/app.py	2026-12-18 07:10:13.275553911 +0000
+--- /tmp/claude-0/s/278976675988/scratchpad/newapp/app.py	2026-12-18 07:31:20.280064734 +0000
++++ lambda_src/app.py	2026-12-18 07:33:04.251578371 +0000
 @@ -5,8 +5,10 @@
  import copy
  import urllib.parse
@@ -29,8 +29,8 @@
 +# --- ガードレール・ペルソナ決定の設定（すべて環境変数で変えられる） ---
 +# 現在のキャラ以外で、Orchestrator の確率がこれ以上の人がいれば、いちばん高い1人が割り込む（既定10%）
 +INTERRUPT_THRESHOLD = float(os.environ.get('INTERRUPT_THRESHOLD', persona_decision.INTERRUPT_THRESHOLD))
-+# 1 のとき、もちこの sub_persona が default なら、5つのペルソナを決定モデルで選ぶ。0 で従来どおり
-+AUTO_SUB_PERSONA = os.environ.get('AUTO_SUB_PERSONA', '0') == '1'
++# 1（既定）のとき、もちこの sub_persona が default なら、5つのペルソナを決定モデルで選ぶ。0 で従来どおり（常に default）
++AUTO_SUB_PERSONA = os.environ.get('AUTO_SUB_PERSONA', '1') == '1'
 +# 深刻な打ち明け（消えたい・子どもに手が出そう・暴力）の後、何時間は明るいキャラに切り替えないか
 +RISK_CARRY_HOURS = float(os.environ.get('RISK_CARRY_HOURS', '6'))
 +# 設定した時だけ、深刻な打ち明けを SNS で知らせる（本文は送らず、分類と userId のみ）
@@ -47,12 +47,8 @@
  REGION_NAME = os.environ.get("AWS_REGION", "ap-northeast-1")
  TABLE_NAME = os.environ['DDB_TABLE_NAME']
  API_GW_PROXY_ENDPOINT = os.environ.get('API_GW_PROXY_ENDPOINT')
-@@ -94,10 +118,10 @@
-     "ほっこりおはなし":      ("mochiko", "story",   "今日あった「ほっこりエピソード」聞かせて💕"),
-     "もちことモヤモヤまとめ": ("mochiko", "moyamoya", "モヤモヤしてること,全部受け止めるから言ってみて"),
-     "励ましもちこ":         ("mochiko", "encourage", "おつかれさま！今日のがんばりをなんでも応援しちゃうよ！"),
--    "一緒に調べる":         ("mochiko", "search", "オッケー！何について調べる？📱🔍"),
-+    "一緒に調べる":         ("mochiko", "search", "はいはい、おはぎも一緒に調べるよ。何が気になるのかね？"),
+@@ -97,7 +121,7 @@
+     "一緒に調べる":         ("mochiko", "search", "オッケー！何について調べる？"),
  
      # ペン先生：安心感、医療、落ち着き
 -    "ぺん先生にきいてみる": ("pen_sensei", "default", "産婦人科医のペンです.ご相談はなんでしょう？"),
@@ -79,7 +75,7 @@
      bedrock_runtime_client = boto3.client('bedrock-runtime', region_name=REGION_NAME)
      dynamodb = boto3.resource('dynamodb', region_name=REGION_NAME)
      DDB_TABLE = dynamodb.Table(TABLE_NAME)
-@@ -226,6 +254,94 @@
+@@ -226,15 +254,108 @@
          return "mochiko", "default"
  
  
@@ -174,7 +170,24 @@
  def get_agent_ids(parent, sub):
      """
      ペルソナ名から (Agent ID, Agent Alias ID) のタプルを取得
-@@ -293,13 +409,61 @@
+     """
+-    ids = AGENT_MAP.get(parent, {}).get(sub) or AGENT_MAP.get(parent, {}).get("default")
+-    
++    ids = AGENT_MAP.get(parent, {}).get(sub)
++    if not (ids and ids[0] and ids[1]):
++        # この sub の環境変数（Agent ID / Alias ID）が未設定のとき。default に戻るが、気づけるようログに残す
++        if sub != "default":
++            logger.warning(f"[AgentMap] {parent}/{sub} の Agent ID・Alias ID が未設定のため default を使います（環境変数を確認）")
++        ids = AGENT_MAP.get(parent, {}).get("default")
++
+     if ids and isinstance(ids, tuple) and len(ids) == 2:
+         return ids[0], ids[1]
+-    
++
+     return None, None
+ 
+ 
+@@ -293,13 +414,61 @@
          return ERROR_MESSAGES.get(target_persona, ERROR_MESSAGES["default"]), True
  
  
@@ -237,7 +250,7 @@
      """
      display_text = message_text if message_text and message_text.strip() else "..."
      final_alt_text = alt_text if alt_text else f"メッセージが来ました！"
-@@ -364,8 +528,7 @@
+@@ -364,8 +533,7 @@
          })
  
      # 4. URL を直接開くボタン（proxy を通さない）
@@ -247,7 +260,7 @@
          footer_contents.append({
              "type": "button",
              "style": "link",
-@@ -607,6 +770,41 @@
+@@ -607,6 +775,41 @@
          "currentSub": current_sub
      })
  
@@ -289,7 +302,7 @@
      # 会話メモリの取得
      try:
          memory_attrs = memory.build_memory_attributes(DDB_TABLE, line_id)
-@@ -614,12 +812,25 @@
+@@ -614,12 +817,25 @@
          logger.error(f"Memory Fetch Error: {e}")
          memory_attrs = {"conversation_history": "会話履歴なし", "user_profile": "データなし"}
  
@@ -317,7 +330,7 @@
      # Orchestrator実行 (agent_id と alias_id の両方を渡す)
      orch_resp, orch_is_error = invoke_agent(
          ORCHESTRATOR_AGENT_ID,
-@@ -658,7 +869,10 @@
+@@ -658,7 +874,10 @@
          ):
              raise ValueError(f"orchestrator scores are not all finite numbers: {result_dict!r}")
  
@@ -329,7 +342,7 @@
  
          # 選ばれたペルソナが未知なら割り込みを行わず現在ペルソナにフォールバック
          if suggested_parent not in AGENT_MAP:
-@@ -675,19 +889,12 @@
+@@ -675,19 +894,12 @@
          })
  
          # フォールバック: 現在ペルソナで1回だけ応答し、返信までここで完結させて return
@@ -352,7 +365,7 @@
              "aliasId": curr_alias_id,
              "replyText": reply_text,
              "isError": fallback_is_error
-@@ -703,7 +910,7 @@
+@@ -703,7 +915,7 @@
                  memory.save_and_maybe_summarize(
                      DDB_TABLE, bedrock_runtime_client,
                      line_id, message, reply_text,
@@ -361,7 +374,7 @@
                  )
          except Exception as mem_e:
              logger.error(f"Memory Save Error: {mem_e}")
-@@ -716,26 +923,21 @@
+@@ -716,26 +928,21 @@
          "currentParent": current_parent,
          "currentSub": current_sub,
          "orchestratorRaw": orch_resp,
@@ -394,7 +407,7 @@
          "aliasId": curr_alias_id,
          "replyText": current_reply_text,
          "isError": current_is_error
-@@ -744,7 +946,9 @@
+@@ -744,7 +951,9 @@
      msg1 = create_flex_message(
          current_reply_text,
          parent_persona=current_parent,
@@ -405,7 +418,7 @@
      )
      messages_to_send.append(msg1)
  
-@@ -754,18 +958,20 @@
+@@ -754,18 +963,20 @@
      interrupt_persona_name = None
  
      if suggested_parent != current_parent:
@@ -429,7 +442,7 @@
          )
  
          # ログ保存: 割り込み発生
-@@ -798,7 +1004,7 @@
+@@ -798,7 +1009,7 @@
              memory.save_and_maybe_summarize(
                  DDB_TABLE, bedrock_runtime_client,
                  line_id, message, current_reply_text,

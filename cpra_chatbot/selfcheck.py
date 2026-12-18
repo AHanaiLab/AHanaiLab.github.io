@@ -702,7 +702,7 @@ expect("PARALLEL_CALLS=1: 同じ結果", (len(texts()), len(agents_called())), (
 
 for r in G.SITE_ROWS:
     expect(f"サイト {r['id']}: https・20字以内・確認日あり・ラベルに番号なし", (r["url"].startswith("https://"), len(r["label"]) <= 20, bool(r.get("verified")), bool(re.search(r"\d{3}", r["label"]))), (True, True, True, False))
-expect("既定: 自動選択オフ・作り直しオフ・同時呼び出しオン", APP_DEFAULTS, (False, False, True))
+expect("既定: 自動選択オン・作り直しオフ・同時呼び出しオン", APP_DEFAULTS, (True, False, True))
 
 if failures:
     print(f"NG {len(failures)} 件")

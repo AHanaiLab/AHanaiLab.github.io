@@ -17,7 +17,9 @@
 | むちこ | `MUCHIKO_AGENT_ID` | `prompts/muchiko.md` |
 | Orchestrator | `ORCHESTRATOR_AGENT_ID` | `prompts/orchestrator.md` |
 
-5ペルソナの**自動選択は既定でオフ**（`AUTO_SUB_PERSONA=0`）。メニューで選んだモードがそのまま使われ、選ばなければ共感のまま。決定モデル（回答5問から確率を出す）は、将来オンにする場合のために残してある。
+5ペルソナの**自動選択は既定でオン**（`AUTO_SUB_PERSONA=1`）。もちこの sub_persona が default（共感）のときだけ、回答5問と今回のメッセージから決定モデルが5つのペルソナを選ぶ（割り込み返信も同じ）。メニューで共感以外を選んだ場合はそれを使う。`AUTO_SUB_PERSONA=0` にすると常に default になる。
+
+sub の環境変数（`MOCHIKO_EMPATHY_*` `MOCHIKO_MOYAMOYA_*` `MOCHIKO_ENCOURAGE_*` `MOCHIKO_SEARCH_*` の Agent ID と Alias ID）が未設定だと default に戻るため、その時はログに `[AgentMap] … 未設定` と出る。
 
 ## 役割の分け方
 
@@ -47,7 +49,7 @@
 
 | 場所 | 内容 |
 |---|---|
-| import・環境設定 | `cpra_status_table` `guardrails` `persona_decision` を追加。`INTERRUPT_THRESHOLD`（既定 0.10）`AUTO_SUB_PERSONA`（既定 0）`RISK_CARRY_HOURS`（既定 6）`ALERT_SNS_TOPIC_ARN`（任意）、応答時間の設定（下記）を追加 |
+| import・環境設定 | `cpra_status_table` `guardrails` `persona_decision` を追加。`INTERRUPT_THRESHOLD`（既定 0.10）`AUTO_SUB_PERSONA`（既定 1）`RISK_CARRY_HOURS`（既定 6）`ALERT_SNS_TOPIC_ARN`（任意）、応答時間の設定（下記）を追加 |
 | 補助関数 | `build_cpra_status` `get_recent_risk` `save_recent_risk` `notify_staff` `resolve_sub_persona` `reply_limit` `guarded_invoke` |
 | `on_message` の手順5 | 1,458件から `cpra_status` を引く → 入口のガードレール → 危険なら決まった文面を返して終わり（Agentは呼ばない）→ 必要なら答え手を絞る → 追加の指示を `cpra_status` の末尾に足す |
 | 割り込みの選び方 | 元は「最大スコアが現在と違えば割り込み」。変更後は「現在以外で確率が `INTERRUPT_THRESHOLD`（10%）以上の中で最大の1人」が割り込む。**しきい値を下げた分、割り込みは増える**。多すぎれば環境変数を 0.20 などに上げる |

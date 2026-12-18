@@ -65,8 +65,8 @@ ORCHESTRATOR_AGENT_ALIAS_ID = os.environ.get('ORCHESTRATOR_AGENT_ALIAS_ID')
 # --- ガードレール・ペルソナ決定の設定（すべて環境変数で変えられる） ---
 # 現在のキャラ以外で、Orchestrator の確率がこれ以上の人がいれば、いちばん高い1人が割り込む（既定10%）
 INTERRUPT_THRESHOLD = float(os.environ.get('INTERRUPT_THRESHOLD', persona_decision.INTERRUPT_THRESHOLD))
-# 1 のとき、もちこの sub_persona が default なら、5つのペルソナを決定モデルで選ぶ。0 で従来どおり
-AUTO_SUB_PERSONA = os.environ.get('AUTO_SUB_PERSONA', '0') == '1'
+# 1（既定）のとき、もちこの sub_persona が default なら、5つのペルソナを決定モデルで選ぶ。0 で従来どおり（常に default）
+AUTO_SUB_PERSONA = os.environ.get('AUTO_SUB_PERSONA', '1') == '1'
 # 深刻な打ち明け（消えたい・子どもに手が出そう・暴力）の後、何時間は明るいキャラに切り替えないか
 RISK_CARRY_HOURS = float(os.environ.get('RISK_CARRY_HOURS', '6'))
 # 設定した時だけ、深刻な打ち明けを SNS で知らせる（本文は送らず、分類と userId のみ）
@@ -118,7 +118,7 @@ FIXED_KEYWORD_ACTIONS = {
     "ほっこりおはなし":      ("mochiko", "story",   "今日あった「ほっこりエピソード」聞かせて💕"),
     "もちことモヤモヤまとめ": ("mochiko", "moyamoya", "モヤモヤしてること,全部受け止めるから言ってみて"),
     "励ましもちこ":         ("mochiko", "encourage", "おつかれさま！今日のがんばりをなんでも応援しちゃうよ！"),
-    "一緒に調べる":         ("mochiko", "search", "はいはい、おはぎも一緒に調べるよ。何が気になるのかね？"),
+    "一緒に調べる":         ("mochiko", "search", "オッケー！何について調べる？"),
 
     # ペン先生：安心感、医療、落ち着き
     "ぺん先生にきいてみる": ("pen_sensei", "default", "ペン先生です。ご相談はなんでしょう？"),
@@ -346,11 +346,16 @@ def get_agent_ids(parent, sub):
     """
     ペルソナ名から (Agent ID, Agent Alias ID) のタプルを取得
     """
-    ids = AGENT_MAP.get(parent, {}).get(sub) or AGENT_MAP.get(parent, {}).get("default")
-    
+    ids = AGENT_MAP.get(parent, {}).get(sub)
+    if not (ids and ids[0] and ids[1]):
+        # この sub の環境変数（Agent ID / Alias ID）が未設定のとき。default に戻るが、気づけるようログに残す
+        if sub != "default":
+            logger.warning(f"[AgentMap] {parent}/{sub} の Agent ID・Alias ID が未設定のため default を使います（環境変数を確認）")
+        ids = AGENT_MAP.get(parent, {}).get("default")
+
     if ids and isinstance(ids, tuple) and len(ids) == 2:
         return ids[0], ids[1]
-    
+
     return None, None
 
 
