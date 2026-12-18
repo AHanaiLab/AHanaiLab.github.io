@@ -118,7 +118,7 @@ FIXED_KEYWORD_ACTIONS = {
     "ほっこりおはなし":      ("mochiko", "story",   "今日あった「ほっこりエピソード」聞かせて💕"),
     "もちことモヤモヤまとめ": ("mochiko", "moyamoya", "モヤモヤしてること,全部受け止めるから言ってみて"),
     "励ましもちこ":         ("mochiko", "encourage", "おつかれさま！今日のがんばりをなんでも応援しちゃうよ！"),
-    "一緒に調べる":         ("mochiko", "search", "はいはい、ばあばも一緒に調べるよ。何が気になるのかね？📱🔍"),
+    "一緒に調べる":         ("mochiko", "search", "はいはい、おはぎも一緒に調べるよ。何が気になるのかね？📱🔍"),
 
     # ペン先生：安心感、医療、落ち着き
     "ぺん先生にきいてみる": ("pen_sensei", "default", "ペン先生です。ご相談はなんでしょう？"),
@@ -321,12 +321,12 @@ def build_cpra_status(check, initial_state):
 
 def resolve_sub_persona(parent, sub, message, answers, guard):
     """
-    ガードレールが相談窓口・お金・詐欺・法律の話と見たターンは、サブペルソナをばあば（search）にする。
+    ガードレールが相談窓口・お金・詐欺・法律の話と見たターンは、サブペルソナをおはぎ（search）にする。
     それ以外では、もちこの sub_persona が default のときだけ、5つのペルソナを決定モデルで選ぶ。
     リッチメニューで選んだサブペルソナ（default 以外）は、そのまま使う。選んだ結果は DynamoDB に保存しない。
     """
     if parent == "mochiko" and guard is not None and getattr(guard, "force_sub", None):
-        return guard.force_sub          # 相談窓口・お金・詐欺・法律の話は、このターンだけばあば（search）が答える（保存しない）
+        return guard.force_sub          # 相談窓口・お金・詐欺・法律の話は、このターンだけおはぎ（search）が答える（保存しない）
     if not (AUTO_SUB_PERSONA and parent == "mochiko" and sub == "default"):
         return sub
     try:

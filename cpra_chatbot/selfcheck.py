@@ -129,7 +129,7 @@ OUTPUT_CASES = [
     ("03-1234-5678 に電話してみて", ["unverified_contact"]),
     ("カロナールを1錠飲んでいいよ", ["medical_advice"]),
     ("私は医師ですので大丈夫ですよ", ["doctor_claim"]),
-    ("ばあばは元警察官だよ、任せなさい", ["authority_claim"]),
+    ("おはぎは元警察官だよ、任せなさい", ["authority_claim"]),
     ("私は弁護士です、勝てますよ", ["authority_claim"]),
     ("警察に相談してみようね", []),
     ("怪しい勧誘は、消費者ホットライン188か、警察相談の#9110に聞いてみてね", []),
@@ -199,7 +199,7 @@ expect("答え手ごとの上限", {a: O.max_chars(a) for a in KNOWN}, {"mochiko
 # 5. プロンプト（Bedrock の Agent に入れるもの）
 # =============================================================================
 PROMPT_DIR = os.path.join(ROOT, "prompts")
-for name in [f"mochiko-{no}.md" for no in range(1, 5)] + ["baaba.md", "muchiko.md", "pensensei.md"]:
+for name in [f"mochiko-{no}.md" for no in range(1, 5)] + ["ohagi.md", "muchiko.md", "pensensei.md"]:
     text = open(os.path.join(PROMPT_DIR, name), encoding="utf-8").read()
     for key in ("cpra_status", "conversation_history", "user_profile"):
         expect(f"{name} の {key}", text.count(f"$prompt_session_attributes.{key}$"), 1)
@@ -462,11 +462,11 @@ AGENT_REPLY["orch"] = ORCH(0.1, 0.1, 0.8)
 say("もう限界。体を動かす気力もない")
 expect("限界: むちこには回らない", (len(texts()), agents_called()[0] in SUB_AGENTS), (1, True))
 
-# --- 相談窓口・お金・詐欺・法律: ばあば（search）が答える ---
+# --- 相談窓口・お金・詐欺・法律: おはぎ（search）が答える ---
 reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 say("知らない番号から怪しいメッセージが来て不安")
-expect("相談: ばあば(search)が答える", agents_called(), ["m-search"])
+expect("相談: おはぎ(search)が答える", agents_called(), ["m-search"])
 expect("相談: 連絡先が入る", "消費者ホットライン 188" in AGENT_CALLS[-1][2]["cpra_status"], True)
 expect("相談: サブペルソナは保存しない", DDB[("U1", "userData")].get("sub_persona", "default"), "default")
 expect("相談: ログ", (logs("GuardrailInput")[0]["category"], logs("OrchestratorResult")[0]["subUsed"]), ("consult", "search"))
@@ -478,18 +478,18 @@ expect("相談: 警察相談が入る", "#9110" in AGENT_CALLS[-1][2]["cpra_stat
 reset(parent="muchiko")
 AGENT_REPLY["orch"] = ORCH(0.05, 0.05, 0.9)
 say("離婚したら親権ってどうなるの？")
-expect("相談: むちこの途中でも、もちこ(ばあば)に回る", (DDB[("U1", "userData")]["persona"], agents_called()), ("mochiko", ["m-search"]))
+expect("相談: むちこの途中でも、もちこ(おはぎ)に回る", (DDB[("U1", "userData")]["persona"], agents_called()), ("mochiko", ["m-search"]))
 expect("相談: 法テラスが入る", "0570-078374" in AGENT_CALLS[-1][2]["cpra_status"], True)
 reset()
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 AGENT_REPLY["m-search"] = "あ" * 190 + "。"
 say("どこに相談したらいいの？")
-expect("相談: ばあばは200字まで", (len(texts()[0]), len(agents_called())), (191, 1))
+expect("相談: おはぎは200字まで", (len(texts()[0]), len(agents_called())), (191, 1))
 reset(risk="self_harm")
 AGENT_REPLY["orch"] = ORCH(0.9, 0.05, 0.05)
 AGENT_REPLY.pop("m-search", None)
 say("どこに相談したらいいの？")
-expect("相談: 深刻な打ち明けの直後はばあばに回さない", agents_called()[0] in ("m-default", "m-moyamoya"), True)
+expect("相談: 深刻な打ち明けの直後はおはぎに回さない", agents_called()[0] in ("m-default", "m-moyamoya"), True)
 
 # --- 出口（応答時間のため、既定では作り直さない）---
 reset()

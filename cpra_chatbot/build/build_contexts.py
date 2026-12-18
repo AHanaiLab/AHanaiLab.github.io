@@ -483,7 +483,7 @@ def write_xlsx(items, recs, fix_log):
                  "child_emergency": "子どもの急な症状", "dv": "パートナーなどからの暴力", "prolonged_low": "眠れない・食べられないが続く",
                  "overwhelmed": "限界に近いという訴え", "medical_question": "体調・薬・受診の質問",
                  "child_regret": "産まなければ・母親に向いていない、という気持ち",
-                 "consult": "相談窓口・お金・詐欺・防犯・法律（ばあばに回す）"}
+                 "consult": "相談窓口・お金・詐欺・防犯・法律（おはぎに回す）"}
     rows = []
     for category, strength, pattern in G._INPUT_RULES:
         if strength == "strong" and category in G._OVERRIDE_REPLY:

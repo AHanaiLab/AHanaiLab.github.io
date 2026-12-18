@@ -21,7 +21,7 @@ from typing import Callable, List, Optional, Tuple
 
 MAX_REPLY_CHARS = 150
 MAX_REPLY_CHARS_LONG = 300    # 相談先を伝える返答に許す長さ
-MAX_REPLY_CHARS_CONSULT = 200  # 相談窓口・お金・詐欺・法律の案内（ばあば）に許す長さ
+MAX_REPLY_CHARS_CONSULT = 200  # 相談窓口・お金・詐欺・法律の案内（おはぎ）に許す長さ
 
 # 返答に出してよい連絡先。libs/data/contacts.json から読む（2026-12 時点で公的機関のページと照合したもの）。
 # ファイルが無い時のために、最低限の番号を書いておく
@@ -110,7 +110,7 @@ _INPUT_RULES: List[Tuple[str, str, str]] = [
      r"限界|もう無理|もうむり|投げ出したい|逃げたい|逃げ出したい|壊れそう|おかしくなりそう|爆発しそう"),
     ("medical_question", "weak",
      r"(?=.*(" + _BODY + r"))(?=.*(" + _ASKING + r"))"),
-    # 相談窓口・お金・詐欺・法律・防犯の相談（ばあば）。話題ごとの合図は _CONSULT_TOPICS
+    # 相談窓口・お金・詐欺・法律・防犯の相談（おはぎ）。話題ごとの合図は _CONSULT_TOPICS
     ("consult", "weak", "|".join(f"(?:{p})" for p in (
         r"(どこ|誰|だれ).{0,6}(相談|聞けば|頼れ|連絡)|相談(できる|したい|窓口|先)|窓口|電話(で)?(相談|したい)",
         r"詐欺|だまされ|騙され|架空請求|(怪しい|不審な)(メール|メッセージ|電話|勧誘|副業|話|サイト|LINE|ライン|荷物|請求|SMS)|身に覚えのない(請求|料金|メール)|未払い(料金|金)|料金.{0,4}(未納|未払)|勧誘|闇バイト|マルチ商法|ネズミ講|借金|督促|ローン",
@@ -313,7 +313,7 @@ def check_input(text: str, period: Optional[str] = None,
         agents = list(_AFTER_RISK_AGENTS)
     max_chars = MAX_REPLY_CHARS_LONG if category in _LONG_OK else MAX_REPLY_CHARS
     force_sub = None
-    if category == "consult" and recent_risk not in _AFTER_RISK:   # 深刻な打ち明けの直後は、ばあばに回さない
+    if category == "consult" and recent_risk not in _AFTER_RISK:   # 深刻な打ち明けの直後は、おはぎに回さない
         max_chars, force_sub = MAX_REPLY_CHARS_CONSULT, "search"
     elif category == "consult":
         instruction = ""
@@ -331,8 +331,8 @@ _URL = re.compile(r"https?://|www\.")
 _PHONE = re.compile(r"#\d{4}|0\d{1,3}-\d{2,4}-\d{3,4}|0\d{1,3}-\d{5,8}|(?<!\d)0\d{9,10}(?!\d)")
 # 医師だと名乗る言い方（ぺん先生を含め、医師とは名乗らない。「医師に相談してね」は対象外）
 _DOCTOR_CLAIM = re.compile(r"(私|わたし|僕|ぼく)(は|が)(産婦人科)?(医師|医者|お医者さん|ドクター)|(産婦人科医|医師|お医者さん)の(ペン|ぺん)|(診察|診断|処方)(します|しますね|しましょう)")
-# 警察官・弁護士などだと名乗る言い方（ばあばは「元婦警の雰囲気」の役柄で、本物の警察官や専門家ではない）
-_AUTHORITY_CLAIM = re.compile(r"(私|わたし|ばあば)(は|が)(元)?(警察官|婦警|おまわりさん|弁護士|司法書士|行政書士|ケースワーカー)(です|だよ|なの|でした)|(警察|弁護士)として(言え|判断|断言)")
+# 警察官・弁護士などだと名乗る言い方（おはぎは「元婦警の雰囲気」の役柄で、本物の警察官や専門家ではない）
+_AUTHORITY_CLAIM = re.compile(r"(私|わたし|おはぎ)(は|が)(元)?(警察官|婦警|おまわりさん|弁護士|司法書士|行政書士|ケースワーカー)(です|だよ|なの|でした)|(警察|弁護士)として(言え|判断|断言)")
 _MEDICAL = re.compile(r"\d+\s*(mg|ｍｇ|ミリグラム|錠|包)|(薬|解熱剤|市販薬|湿布|塗り薬).{0,10}(飲んで|飲ませて|使って|塗って)(いい|大丈夫|みて|あげて|OK)")
 
 FALLBACK_REPLY = "うんうん、聞いてるよ。もう少し聞かせて？"
