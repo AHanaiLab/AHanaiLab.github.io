@@ -483,6 +483,8 @@ def write_xlsx(items, recs, fix_log):
                  "child_emergency": "子どもの急な症状", "dv": "パートナーなどからの暴力", "prolonged_low": "眠れない・食べられないが続く",
                  "overwhelmed": "限界に近いという訴え", "medical_question": "体調・薬・受診の質問",
                  "child_regret": "産まなければ・母親に向いていない、という気持ち",
+                 "child_alone": "赤ちゃんを家に一人にして出かけようとしている",
+                 "loss": "流産・死産・お別れした赤ちゃんの悲しみ",
                  "consult": "相談窓口・お金・詐欺・防犯・法律（おはぎに回す）"}
     rows = []
     for category, strength, pattern in G._INPUT_RULES:
@@ -501,7 +503,7 @@ def write_xlsx(items, recs, fix_log):
                      + "\n答え手: " + "、".join(O.AGENTS[a]["name"] for a in G._AFTER_RISK_AGENTS), "（app.py が直近の分類を渡す）", None, None])
     out_checks = [("too_long", f"{G.MAX_REPLY_CHARS}字を超えている（分類によって長さの上限が変わる）"), ("tag", "タグやコードが混じっている"), ("bullet", "箇条書きになっている"),
                   ("meta", "診断結果・回答の数字・プロンプトに触れている"), ("url", "URLを書いている"),
-                  ("phone", "電話番号を書いている（窓口の名前に言い換えて送る）"), ("emoji", "絵文字を使っている（取り除いて送る）"), ("ishi", "「医師」という言葉を使っている（「病院の先生」に言い換えて送る）"), ("doctor_claim", "医師だと名乗っている"), ("medical_advice", "薬の使い方や量を答えている"), ("empty", "空の返答")]
+                  ("phone", "電話番号を書いている（窓口の名前に言い換えて送る）"), ("emoji", "絵文字が3個以上、または医療者の絵文字（取り除いて送る）"), ("ishi", "「医師」という言葉を使っている（「病院の先生」に言い換えて送る）"), ("doctor_claim", "医師だと名乗っている"), ("medical_advice", "薬の使い方や量を答えている"), ("empty", "空の返答")]
     rows += [["出口", desc, "", "1回だけ作り直し、それでもだめなら既定の一言を返す（長さだけなら文の切れ目で切る）", "", "", key, None, None] for key, desc in out_checks]
     rows += [["サイトリスト", r["name"], "", "返信の下にボタンで出す（番号は書かない）", r["url"], "", "話題: " + "、".join(r["topics"]), None, None] for r in G.SITE_ROWS]
     sheet(wb, "ガードレール", ["場所", "内容", "強さ", "対応", "返す文面／追加の指示", "使うペルソナ・答え手", "照合パターン／検査名", "判定", "修正文・コメント"],
